@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Synthetic-data tests for the critical math in cta_replicator.py.
+
+Run: .venv/bin/python test_model.py  (prints PASS/FAIL per check, exit 1 on any FAIL)
+"""
+
+from __future__ import annotations
+
+import sys
+
+import numpy as np
+import pandas as pd
+
+from cta_replicator import (LOOKBACKS, build_positions, composite_ladder,
+                            flip_levels, tape_scenarios)
+
+FAILURES = []
+
+
+def check(name: str, cond: bool, detail: str = "") -> None:
+    status = "PASS" if cond else "FAIL"
+    print(f"  [{status}] {name}" + (f" — {detail}" if detail and not cond else ""))
+    if not cond:
+        FAILURES.append(name)
+
+
+def mkseries(values, start="2015-01-01") -> pd.Series:
+    idx = pd.bdate_range(start, periods=len(values))
+    return pd.Series(np.asarray(values, dtype=float), index=idx, name="TEST")
+
+
+def test_flip_threshold_indexing():
+    print("flip threshold indexing: level for lookback L == close L bars ago")
+    close = mkseries(np.linspace(100, 200, 400))
+    fl = flip_levels(close)
+    for name, lb in LOOKBACKS.items():
+        expected = float(close.iloc[-1 - lb])
+        check(f"{name} level == close.iloc[-1-{lb}]",
+              fl[name]["level"] == expected,
+              f"got {fl[name]['level']}, expected {expected}")
+    # signal flips exactly when today's close crosses that threshold
+    for name, lb in LOOKBACKS.items():
+        for bump, want in [(1.001, 1.0), (0.999, -1.0)]:
+            c = close.copy()
+            c.iloc[-1] = c.iloc[-1 - lb] * bump
+            pos = build_positions(c)
+            check(f"{name} sign with close = threshold*{bump}",
+                  pos[f"sig_{name}"].iloc[-1] == want,
+                  f"got {pos[f'sig_{name}'].iloc[-1]}")
+
+
+def test_no_lookahead():
+    print("no look-ahead: history unchanged when future bars are appended")
+    rng = np.random.default_rng(7)
+    close = mkseries(100 * np.cumprod(1 + rng.normal(0, 0.01, 600)))
+    full = build_positions(close)
+    trunc = build_positions(close.iloc[:500])
+    same = np.allclose(full["position"].iloc[:500].fillna(9),
+                       trunc["position"].fillna(9))
+    check("position[:500] identical with/without future data", same)
+
+
+def test_ladder():
+    print("ladder: zone occupancy and composite when one signal already short")
+    rng = np.random.default_rng(3)
+    close = mkseries(100 * np.cumprod(1 + rng.normal(0.0005, 0.01, 400)))
+    # force QQQ-like state: 1m short, others long
+    close.iloc[-1] = close.iloc[-22] * 0.97
+    if not (close.iloc[-1] > close.iloc[-64]
+            and close.iloc[-1] > close.iloc[-127]
+            and close.iloc[-1] > close.iloc[-253]):
+        # regenerate deterministically upward if the draw didn't cooperate
+        close = mkseries(np.linspace(100, 200, 400))
+        close.iloc[-1] = close.iloc[-22] * 0.97
+    pos = build_positions(close)
+    ladder = composite_ladder(close, pos)
+    occupied = [r for r in ladder if r["spot_here"]]
+    check("exactly one rung marked as containing spot", len(occupied) == 1)
+    if occupied:
+        r = occupied[0]
+        check("spot sits in the 1-signal-short rung", r["signals_short"] == 1,
+              f"got {r['signals_short']}")
+        check("composite in that rung == +0.5", r["composite"] == 0.5)
+    comps = [r["composite"] for r in ladder]
+    check("ladder composites are (1, .5, 0, -.5, -1)",
+          comps == [1.0, 0.5, 0.0, -0.5, -1.0], f"got {comps}")
+    lev = float(pos["leverage"].iloc[-1])
+    check("rung positions == clip(composite*leverage)",
+          all(np.isclose(r["position"],
+                         float(np.clip(r["composite"] * lev, -1, 1)))
+              for r in ladder))
+
+
+def test_scenarios():
+    print("tape scenarios: flat tape with far-away thresholds keeps position")
+    close = mkseries(np.r_[np.linspace(100, 180, 380),
+                           np.full(20, 180.0)])  # strong old trend, flat recent
+    sc = tape_scenarios(close)
+    p0 = float(build_positions(close)["position"].iloc[-1])
+    check("flat scenario ~ unchanged position",
+          abs(sc["flat"]["position_after"] - p0) < 0.15,
+          f"p0={p0:.2f} after={sc['flat']['position_after']:.2f}")
+    check("down 7.5% cuts position vs flat",
+          sc["down_7.5%"]["position_after"] <= sc["flat"]["position_after"])
+    check("scenario end price arithmetic",
+          np.isclose(sc["down_5%"]["end_price"], 180.0 * 0.95))
+
+
+def test_percentile():
+    print("mid-rank percentile on a hand-checkable series")
+    from cta_replicator import position_percentile
+    vals = pd.Series([0.0] * 100 + [1.0] * 150 + [0.5] * 2 + [1.0] * 100)
+    # current = 1.0; below: 102 of 352; ties: 250 -> (102 + 125)/352 = 64.49%
+    got = position_percentile(vals)
+    check("mid-rank formula", np.isclose(got, (102 + 0.5 * 250) / 352 * 100),
+          f"got {got:.2f}")
+
+
+def main() -> int:
+    for fn in [test_flip_threshold_indexing, test_no_lookahead, test_ladder,
+               test_scenarios, test_percentile]:
+        fn()
+        print()
+    if FAILURES:
+        print(f"{len(FAILURES)} FAILURE(S): {FAILURES}")
+        return 1
+    print("all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

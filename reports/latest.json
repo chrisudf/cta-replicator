@@ -1,0 +1,234 @@
+[
+  {
+    "ticker": "SPY",
+    "label": "ES proxy (S&P 500)",
+    "as_of": "2026-07-31",
+    "spot": 747.030029296875,
+    "signals": {
+      "1m": 1.0,
+      "3m": 1.0,
+      "6m": 1.0,
+      "12m": 1.0
+    },
+    "composite": 1.0,
+    "vol_annualized_pct": 13.910721474631627,
+    "leverage": 1.0783049626401364,
+    "position": 1.0,
+    "position_percentile_10y": 75.15873015873015,
+    "flip_levels": {
+      "1m": {
+        "level": 745.760009765625,
+        "distance_pct": 0.1702986905464554,
+        "drift_next5d_min": 744.780029296875,
+        "drift_next5d_max": 751.280029296875,
+        "side": "long"
+      },
+      "3m": {
+        "level": 716.8132934570312,
+        "distance_pct": 4.215426264503996,
+        "drift_next5d_min": 716.1649780273438,
+        "drift_next5d_max": 731.9443359375,
+        "side": "long"
+      },
+      "6m": {
+        "level": 690.3711547851562,
+        "distance_pct": 8.207016489463692,
+        "drift_next5d_min": 682.5626831054688,
+        "drift_next5d_max": 691.7339477539062,
+        "side": "long"
+      },
+      "12m": {
+        "level": 627.5070190429688,
+        "distance_pct": 19.047278616292562,
+        "drift_next5d_min": 614.9066162109375,
+        "drift_next5d_max": 627.5070190429688,
+        "side": "long"
+      }
+    },
+    "ladder": [
+      {
+        "zone_top": null,
+        "zone_bottom": 745.760009765625,
+        "signals_short": 0,
+        "composite": 1.0,
+        "position": 1.0,
+        "spot_here": true
+      },
+      {
+        "zone_top": 745.760009765625,
+        "zone_bottom": 716.8132934570312,
+        "signals_short": 1,
+        "composite": 0.5,
+        "position": 0.5391524813200682,
+        "spot_here": false
+      },
+      {
+        "zone_top": 716.8132934570312,
+        "zone_bottom": 690.3711547851562,
+        "signals_short": 2,
+        "composite": 0.0,
+        "position": 0.0,
+        "spot_here": false
+      },
+      {
+        "zone_top": 690.3711547851562,
+        "zone_bottom": 627.5070190429688,
+        "signals_short": 3,
+        "composite": -0.5,
+        "position": -0.5391524813200682,
+        "spot_here": false
+      },
+      {
+        "zone_top": 627.5070190429688,
+        "zone_bottom": null,
+        "signals_short": 4,
+        "composite": -1.0,
+        "position": -1.0,
+        "spot_here": false
+      }
+    ],
+    "scenarios": {
+      "flat": {
+        "position_after": 0.6293496199713281,
+        "delta": -0.3706503800286719,
+        "end_price": 747.030029296875
+      },
+      "up_2.5%": {
+        "position_after": 1.0,
+        "delta": 0.0,
+        "end_price": 765.7057800292968
+      },
+      "down_2.5%": {
+        "position_after": 0.0,
+        "delta": -1.0,
+        "end_price": 728.3542785644531
+      },
+      "down_5%": {
+        "position_after": 0.0,
+        "delta": -1.0,
+        "end_price": 709.6785278320312
+      },
+      "down_7.5%": {
+        "position_after": 0.0,
+        "delta": -1.0,
+        "end_price": 691.0027770996094
+      }
+    }
+  },
+  {
+    "ticker": "QQQ",
+    "label": "NQ proxy (Nasdaq 100)",
+    "as_of": "2026-07-31",
+    "spot": 687.989990234375,
+    "signals": {
+      "1m": -1.0,
+      "3m": 1.0,
+      "6m": 1.0,
+      "12m": 1.0
+    },
+    "composite": 0.5,
+    "vol_annualized_pct": 25.75041335093716,
+    "leverage": 0.5825149210451059,
+    "position": 0.29125746052255297,
+    "position_percentile_10y": 27.876984126984127,
+    "flip_levels": {
+      "1m": {
+        "level": 725.1699829101562,
+        "distance_pct": -5.127072762523266,
+        "drift_next5d_min": 709.4299926757812,
+        "drift_next5d_max": 725.1699829101562,
+        "side": "short"
+      },
+      "3m": {
+        "level": 667.0069580078125,
+        "distance_pct": 3.1458490761826052,
+        "drift_next5d_min": 667.0069580078125,
+        "drift_next5d_max": 695.0062255859375,
+        "side": "long"
+      },
+      "6m": {
+        "level": 627.947265625,
+        "distance_pct": 9.561746327474507,
+        "drift_next5d_min": 604.3230590820312,
+        "drift_next5d_max": 627.947265625,
+        "side": "long"
+      },
+      "12m": {
+        "level": 565.2974853515625,
+        "distance_pct": 21.704059908653072,
+        "drift_next5d_min": 551.2252197265625,
+        "drift_next5d_max": 565.2974853515625,
+        "side": "long"
+      }
+    },
+    "ladder": [
+      {
+        "zone_top": null,
+        "zone_bottom": 725.1699829101562,
+        "signals_short": 0,
+        "composite": 1.0,
+        "position": 0.5825149210451059,
+        "spot_here": false
+      },
+      {
+        "zone_top": 725.1699829101562,
+        "zone_bottom": 667.0069580078125,
+        "signals_short": 1,
+        "composite": 0.5,
+        "position": 0.29125746052255297,
+        "spot_here": true
+      },
+      {
+        "zone_top": 667.0069580078125,
+        "zone_bottom": 627.947265625,
+        "signals_short": 2,
+        "composite": 0.0,
+        "position": 0.0,
+        "spot_here": false
+      },
+      {
+        "zone_top": 627.947265625,
+        "zone_bottom": 565.2974853515625,
+        "signals_short": 3,
+        "composite": -0.5,
+        "position": -0.29125746052255297,
+        "spot_here": false
+      },
+      {
+        "zone_top": 565.2974853515625,
+        "zone_bottom": null,
+        "signals_short": 4,
+        "composite": -1.0,
+        "position": -0.5825149210451059,
+        "spot_here": false
+      }
+    ],
+    "scenarios": {
+      "flat": {
+        "position_after": 0.0,
+        "delta": -0.29125746052255297,
+        "end_price": 687.989990234375
+      },
+      "up_2.5%": {
+        "position_after": 0.33438988936163005,
+        "delta": 0.043132428839077086,
+        "end_price": 705.1897399902343
+      },
+      "down_2.5%": {
+        "position_after": 0.0,
+        "delta": -0.29125746052255297,
+        "end_price": 670.7902404785156
+      },
+      "down_5%": {
+        "position_after": 0.0,
+        "delta": -0.29125746052255297,
+        "end_price": 653.5904907226562
+      },
+      "down_7.5%": {
+        "position_after": 0.0,
+        "delta": -0.29125746052255297,
+        "end_price": 636.3907409667969
+      }
+    }
+  }
+]

@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""CTA trend-follower replication for US equity indices (SPY/QQQ as ES/NQ proxies).
+
+Model: 4 time-series momentum signals (1/3/6/12 months) -> equal-weight composite
+       -> volatility-targeted leverage -> position in [-1, +1] of max notional.
+
+Outputs per ticker:
+  - current position and its 10y percentile
+  - flip level (price) for each momentum signal, distance from spot
+  - composite ladder: what position becomes as each flip level breaks
+  - 5-day tape scenarios (flat / +-2.5% / -5% / -7.5%): projected position change
+Writes reports/YYYY-MM-DD.md and reports/latest.json. No look-ahead: position on
+day t uses only closes up to t; backtest return day t = position[t-1] * ret[t].
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from datetime import date
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import yfinance as yf
+
+TICKERS = {"SPY": "ES proxy (S&P 500)", "QQQ": "NQ proxy (Nasdaq 100)"}
+LOOKBACKS = {"1m": 21, "3m": 63, "6m": 126, "12m": 252}
+TARGET_VOL = 0.15          # annualized vol target
+MAX_LEV = 2.0              # leverage cap before final position clip
+EWMA_LAMBDA = 0.94         # RiskMetrics decay for realized vol
+PCTL_WINDOW = 2520         # ~10y rolling window for position percentile
+SCENARIOS = {"flat": 0.0, "up_2.5%": 0.025, "down_2.5%": -0.025,
+             "down_5%": -0.05, "down_7.5%": -0.075}
+SCENARIO_DAYS = 5
+
+ROOT = Path(__file__).resolve().parent
+REPORTS = ROOT / "reports"
+
+
+def fetch_closes(ticker: str) -> pd.Series:
+    df = yf.download(ticker, period="max", interval="1d",
+                     auto_adjust=True, progress=False)
+    if df is None or df.empty:
+        raise RuntimeError(f"no data returned for {ticker}")
+    close = df["Close"]
+    if isinstance(close, pd.DataFrame):  # yfinance MultiIndex columns
+        close = close.iloc[:, 0]
+    close = close.dropna()
+    close.name = ticker
+    return close
+
+
+def ewma_vol(returns: pd.Series, lam: float = EWMA_LAMBDA) -> pd.Series:
+    """Annualized EWMA volatility (RiskMetrics)."""
+    var = returns.pow(2).ewm(alpha=1 - lam, adjust=False).mean()
+    return np.sqrt(var * 252)
+
+
+def build_positions(close: pd.Series) -> pd.DataFrame:
+    """Daily composite signal, leverage and clipped position for full history."""
+    out = pd.DataFrame(index=close.index)
+    sigs = []
+    for name, lb in LOOKBACKS.items():
+        sig = np.sign(close / close.shift(lb) - 1.0)
+        out[f"sig_{name}"] = sig
+        sigs.append(sig)
+    out["composite"] = pd.concat(sigs, axis=1).mean(axis=1)
+    rets = close.pct_change()
+    out["vol"] = ewma_vol(rets)
+    out["leverage"] = (TARGET_VOL / out["vol"]).clip(upper=MAX_LEV)
+    out["position"] = (out["composite"] * out["leverage"]).clip(-1.0, 1.0)
+    out["close"] = close
+    return out
+
+
+def position_percentile(positions: pd.Series) -> float:
+    window = positions.dropna().iloc[-PCTL_WINDOW:]
+    if len(window) < 252:
+        return float("nan")
+    x = window.iloc[-1]
+    # mid-rank percentile: ties (e.g. long stretches clipped at +1) count half,
+    # so "pinned at max" reads as ~90+ rather than a trivial 100
+    return float(((window < x).mean() + 0.5 * (window == x).mean()) * 100)
+
+
+def flip_levels(close: pd.Series) -> dict:
+    """Price at which each momentum signal flips sign, as of the latest bar.
+
+    Signal L compares today's close with the close L bars ago, so today's flip
+    threshold is close[-1-L] (indexing from the end, latest bar = -1). Over the
+    next few sessions the threshold rolls forward one bar per day; we report
+    that drift range so the level can be treated as a zone.
+    """
+    spot = float(close.iloc[-1])
+    levels = {}
+    for name, lb in LOOKBACKS.items():
+        threshold = float(close.iloc[-1 - lb])
+        drift = close.iloc[-1 - lb: -1 - lb + SCENARIO_DAYS]
+        levels[name] = {
+            "level": threshold,
+            "distance_pct": (spot / threshold - 1.0) * 100,
+            "drift_next5d_min": float(drift.min()),
+            "drift_next5d_max": float(drift.max()),
+            "side": "long" if spot > threshold else "short",
+        }
+    return levels
+
+
+def composite_ladder(close: pd.Series, pos: pd.DataFrame) -> list[dict]:
+    """Position at each rung as flip levels break, holding vol at today's value.
+
+    Thresholds sorted descending; in the zone below exactly i of them, i signals
+    are short, so composite = (4 - 2i) / 4 regardless of where spot sits.
+    """
+    spot = float(close.iloc[-1])
+    lev = float(pos["leverage"].iloc[-1])
+    n = len(LOOKBACKS)
+    thresholds = sorted(
+        (float(close.iloc[-1 - lb]) for lb in LOOKBACKS.values()), reverse=True)
+    ladder = []
+    for i in range(n + 1):
+        hi = thresholds[i - 1] if i > 0 else None
+        lo = thresholds[i] if i < n else None
+        comp = (n - 2 * i) / n
+        in_zone = (hi is None or spot <= hi) and (lo is None or spot > lo)
+        ladder.append({
+            "zone_top": hi, "zone_bottom": lo,
+            "signals_short": i, "composite": comp,
+            "position": float(np.clip(comp * lev, -1.0, 1.0)),
+            "spot_here": in_zone,
+        })
+    return ladder
+
+
+def tape_scenarios(close: pd.Series) -> dict:
+    """Recompute position after a synthetic 5-day linear price path."""
+    base = build_positions(close)
+    p0 = float(base["position"].iloc[-1])
+    spot = float(close.iloc[-1])
+    last_date = close.index[-1]
+    future_idx = pd.bdate_range(last_date, periods=SCENARIO_DAYS + 1)[1:]
+    out = {}
+    for name, total_move in SCENARIOS.items():
+        steps = spot * (1 + total_move * np.arange(1, SCENARIO_DAYS + 1)
+                        / SCENARIO_DAYS)
+        synth = pd.concat([close, pd.Series(steps, index=future_idx)])
+        pos = build_positions(synth)
+        p1 = float(pos["position"].iloc[-1])
+        out[name] = {"position_after": p1, "delta": p1 - p0,
+                     "end_price": float(steps[-1])}
+    return out
+
+
+def analyze(ticker: str) -> dict:
+    close = fetch_closes(ticker)
+    pos = build_positions(close)
+    last = pos.iloc[-1]
+    return {
+        "ticker": ticker,
+        "label": TICKERS[ticker],
+        "as_of": str(close.index[-1].date()),
+        "spot": float(last["close"]),
+        "signals": {n: float(last[f"sig_{n}"]) for n in LOOKBACKS},
+        "composite": float(last["composite"]),
+        "vol_annualized_pct": float(last["vol"] * 100),
+        "leverage": float(last["leverage"]),
+        "position": float(last["position"]),
+        "position_percentile_10y": position_percentile(pos["position"]),
+        "flip_levels": flip_levels(close),
+        "ladder": composite_ladder(close, pos),
+        "scenarios": tape_scenarios(close),
+    }
+
+
+def render_md(results: list[dict]) -> str:
+    lines = [f"# CTA replication report — {results[0]['as_of']}", ""]
+    for r in results:
+        pct = r["position_percentile_10y"]
+        lines += [
+            f"## {r['ticker']} — {r['label']}",
+            "",
+            f"- Spot: **{r['spot']:.2f}**  |  20d EWMA vol: "
+            f"**{r['vol_annualized_pct']:.1f}%**  |  leverage: "
+            f"{r['leverage']:.2f}x (cap {MAX_LEV}x)",
+            f"- Signals (1m/3m/6m/12m): "
+            + " / ".join("+" if r["signals"][n] > 0 else "−" for n in LOOKBACKS),
+            f"- **Position: {r['position']:+.2f}** of max  |  10y percentile: "
+            f"**{pct:.0f}**",
+            "",
+            "| flip level | price | dist from spot | 5d drift range |",
+            "|---|---|---|---|",
+        ]
+        for name, fl in r["flip_levels"].items():
+            lines.append(
+                f"| {name} momentum | {fl['level']:.2f} | "
+                f"{fl['distance_pct']:+.1f}% | "
+                f"{fl['drift_next5d_min']:.2f}–{fl['drift_next5d_max']:.2f} |")
+        lines += ["", "Ladder (position as levels break, vol held constant):", ""]
+        for rung in r["ladder"]:
+            top = f"{rung['zone_top']:.2f}" if rung["zone_top"] else "∞"
+            bottom = f"{rung['zone_bottom']:.2f}" if rung["zone_bottom"] else "…"
+            marker = "  ← spot" if rung["spot_here"] else ""
+            lines.append(
+                f"- {top} → {bottom}: position {rung['position']:+.2f} "
+                f"({rung['signals_short']}/4 signals short){marker}")
+        lines += ["", "5-day tape scenarios:", ""]
+        for name, sc in r["scenarios"].items():
+            lines.append(
+                f"- {name}: end {sc['end_price']:.2f} → position "
+                f"{sc['position_after']:+.2f} (Δ {sc['delta']:+.2f})")
+        lines.append("")
+    lines += [
+        "---",
+        "Model: sign momentum 21/63/126/252d, equal weight; EWMA(0.94) vol; "
+        f"{TARGET_VOL:.0%} vol target, {MAX_LEV}x leverage cap, position "
+        "clipped to ±1. Flip levels are zones (±1–2%), not exact lines; "
+        "dollar-flow magnitudes are NOT modeled.",
+    ]
+    return "\n".join(lines)
+
+
+def main() -> None:
+    REPORTS.mkdir(exist_ok=True)
+    results = [analyze(t) for t in TICKERS]
+    md = render_md(results)
+    today = results[0]["as_of"]
+    (REPORTS / f"{today}.md").write_text(md)
+    (REPORTS / "latest.json").write_text(json.dumps(results, indent=2))
+    print(md)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
