@@ -11,8 +11,9 @@ import sys
 import numpy as np
 import pandas as pd
 
-from cta_replicator import (LOOKBACKS, SCENARIO_DAYS, build_positions,
-                            composite_ladder, flip_levels, tape_scenarios)
+from cta_replicator import (HORIZONS, LOOKBACKS, SCENARIO_DAYS,
+                            build_positions, composite_ladder, flip_levels,
+                            flow_forecast, tape_scenarios)
 
 FAILURES = []
 
@@ -121,6 +122,48 @@ def test_drift_window():
               fl[name]["drift_next5d_min"] > fl[name]["level"])
 
 
+def test_forecast():
+    print("flow forecast: trigger probabilities behave sanely")
+    rng = np.random.default_rng(11)
+    close = mkseries(100 * np.cumprod(1 + rng.normal(0.0008, 0.01, 800)))
+    pos = build_positions(close)
+    fc = flow_forecast(close, pos)
+
+    check("both horizons present", set(fc) == set(HORIZONS))
+    probs3 = {n: fc["3d"]["levels"][n]["p_trigger"] for n in LOOKBACKS}
+    probs5 = {n: fc["1w"]["levels"][n]["p_trigger"] for n in LOOKBACKS}
+    check("probabilities in [0,1]",
+          all(0.0 <= p <= 1.0 for p in list(probs3.values()) + list(probs5.values())))
+    check("1w trigger prob >= 3d for every level",
+          all(probs5[n] >= probs3[n] - 1e-12 for n in LOOKBACKS),
+          f"3d={probs3} 5d={probs5}")
+
+    # the furthest-away level must be no more likely to fire than the nearest
+    dist = {n: abs(fc["1w"]["levels"][n]["distance_pct"]) for n in LOOKBACKS}
+    near, far = min(dist, key=dist.get), max(dist, key=dist.get)
+    check("nearest level triggers more often than furthest",
+          probs5[near] >= probs5[far], f"near={probs5[near]} far={probs5[far]}")
+
+    check("expected delta within +-2 (position is clipped to +-1)",
+          all(abs(fc[h]["expected_delta"]) <= 2.0 for h in HORIZONS))
+    check("q05 <= q95", all(fc[h]["delta_q05"] <= fc[h]["delta_q95"]
+                            for h in HORIZONS))
+
+    again = flow_forecast(close, pos)
+    check("deterministic across runs (fixed seed)",
+          all(again["1w"]["levels"][n]["p_trigger"] == probs5[n]
+              for n in LOOKBACKS))
+
+def test_forecast_far_barrier():
+    print("flow forecast: unreachable barrier => ~zero trigger probability")
+    # flat tape at very low vol, thresholds far below spot
+    close = mkseries(np.r_[np.linspace(100, 300, 380), np.full(20, 300.0)])
+    pos = build_positions(close)
+    fc = flow_forecast(close, pos)
+    p12 = fc["1w"]["levels"]["12m"]["p_trigger"]
+    check("12m level 60%+ below spot almost never fires in a week", p12 < 0.02,
+          f"got {p12:.3f}")
+
 def test_percentile():
     print("mid-rank percentile on a hand-checkable series")
     from cta_replicator import position_percentile
@@ -133,7 +176,8 @@ def test_percentile():
 
 def main() -> int:
     for fn in [test_flip_threshold_indexing, test_no_lookahead, test_ladder,
-               test_scenarios, test_drift_window, test_percentile]:
+               test_scenarios, test_drift_window, test_forecast,
+               test_forecast_far_barrier, test_percentile]:
         fn()
         print()
     if FAILURES:

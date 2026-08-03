@@ -40,6 +40,14 @@ LOOKBACK_ZH = {"1m": "1个月", "3m": "3个月", "6m": "6个月", "12m": "12个�
 SCENARIO_ZH = {"flat": "横盘", "up_2.5%": "涨2.5%", "down_2.5%": "跌2.5%",
                "down_5%": "跌5%", "down_7.5%": "跌7.5%"}
 
+HORIZONS = {"3d": 3, "1w": 5}       # trading days for the trigger forecast
+HORIZON_ZH = {"3d": "3日", "1w": "1周"}
+MC_PATHS = 20000
+MC_SEED = 20260803                  # fixed: same input must give the same report
+BIG_FLOW = 0.25                     # |Δposition| that counts as a large flow
+ALERT_P = 0.20                      # min trigger probability to surface a level
+ALERT_IMPACT = 0.10                 # min |position impact| to surface a level
+
 ROOT = Path(__file__).resolve().parent
 REPORTS = ROOT / "reports"
 
@@ -174,6 +182,83 @@ def tape_scenarios(close: pd.Series) -> dict:
     return out
 
 
+def _simulate_closes(spot: float, vol_ann: float, days: int,
+                     rng: np.random.Generator) -> np.ndarray:
+    """Driftless GBM daily closes, shape (MC_PATHS, days).
+
+    Driftless on purpose: this forecasts mechanical trigger risk, not a view.
+    Vol is today's EWMA held flat for the horizon; realized vol clustering makes
+    that conservative on the downside, which is the side we are warning about.
+    """
+    sig_d = vol_ann / np.sqrt(252)
+    shocks = rng.normal(-0.5 * sig_d ** 2, sig_d, size=(MC_PATHS, days))
+    return spot * np.exp(np.cumsum(shocks, axis=1))
+
+def flow_forecast(close: pd.Series, pos: pd.DataFrame) -> dict:
+    """Probability each flip level triggers within 3d/1w, and the flow it fires.
+
+    The threshold path is deterministic — signal L on day d ahead compares the
+    (unknown) close with the (known) close[-1-L+d] — so we only simulate price
+    and read the crossings off exactly, moving barrier and all. Position is
+    rebuilt along each path including the EWMA vol update, so the vol-target
+    feedback (selloff -> vol up -> leverage down -> more selling) is captured.
+    """
+    spot = float(close.iloc[-1])
+    vol_ann = float(pos["vol"].iloc[-1])
+    p0 = float(pos["position"].iloc[-1])
+    max_h = max(HORIZONS.values())
+    paths = _simulate_closes(spot, vol_ann, max_h,
+                             np.random.default_rng(MC_SEED))
+
+    thresh = {n: np.array([float(close.iloc[-1 - lb + d])
+                           for d in range(1, max_h + 1)])
+              for n, lb in LOOKBACKS.items()}
+    today_sign = {n: float(pos[f"sig_{n}"].iloc[-1]) for n in LOOKBACKS}
+
+    # EWMA variance forward along each path (matches ewm(alpha=1-lam))
+    var = np.full(MC_PATHS, vol_ann ** 2 / 252)
+    prev = np.full(MC_PATHS, spot)
+    vol_path = np.empty((MC_PATHS, max_h))
+    for d in range(max_h):
+        r = paths[:, d] / prev - 1.0
+        var = EWMA_LAMBDA * var + (1 - EWMA_LAMBDA) * r ** 2
+        vol_path[:, d] = np.sqrt(var * 252)
+        prev = paths[:, d]
+    lev = np.clip(TARGET_VOL / vol_path, None, MAX_LEV)
+
+    sig = {n: np.sign(paths / thresh[n] - 1.0) for n in LOOKBACKS}
+    comp = np.mean([sig[n] for n in LOOKBACKS], axis=0)
+    position = np.clip(comp * lev, -1.0, 1.0)
+
+    out = {}
+    for hname, h in HORIZONS.items():
+        delta = position[:, h - 1] - p0
+        levels = {}
+        for n in LOOKBACKS:
+            fired = (sig[n][:, :h] != today_sign[n]).any(axis=1)
+            p_trig = float(fired.mean())
+            levels[n] = {
+                "direction": "break_down" if today_sign[n] > 0 else "break_up",
+                "level_now": float(close.iloc[-1 - LOOKBACKS[n]]),
+                "level_at_horizon": float(thresh[n][h - 1]),
+                "distance_pct": (spot / float(close.iloc[-1 - LOOKBACKS[n]])
+                                 - 1.0) * 100,
+                "p_trigger": p_trig,
+                # mean position change conditional on this level actually firing
+                "impact_if_triggered": (float(delta[fired].mean())
+                                        if fired.any() else 0.0),
+            }
+        out[hname] = {
+            "days": h,
+            "levels": levels,
+            "expected_delta": float(delta.mean()),
+            "p_big_sell": float((delta <= -BIG_FLOW).mean()),
+            "p_big_buy": float((delta >= BIG_FLOW).mean()),
+            "delta_q05": float(np.percentile(delta, 5)),
+            "delta_q95": float(np.percentile(delta, 95)),
+        }
+    return out
+
 def analyze(ticker: str) -> dict:
     close = fetch_closes(ticker)
     pos = build_positions(close)
@@ -192,11 +277,68 @@ def analyze(ticker: str) -> dict:
         "flip_levels": flip_levels(close),
         "ladder": composite_ladder(close, pos),
         "scenarios": tape_scenarios(close),
+        "forecast": flow_forecast(close, pos),
     }
 
 
+def render_summary_en(results: list[dict]) -> list[str]:
+    lines = ["## Trigger watch — next 3d / 1w", "",
+             "| ticker | 3d E[Δpos] | 1w E[Δpos] | P(big sell, 1w) | "
+             "P(big buy, 1w) | 1w Δpos 5–95% |",
+             "|---|---|---|---|---|---|"]
+    for r in results:
+        f3, f5 = r["forecast"]["3d"], r["forecast"]["1w"]
+        lines.append(
+            f"| {r['ticker']} | {f3['expected_delta']:+.2f} | "
+            f"{f5['expected_delta']:+.2f} | {f5['p_big_sell']:.0%} | "
+            f"{f5['p_big_buy']:.0%} | {f5['delta_q05']:+.2f} ~ "
+            f"{f5['delta_q95']:+.2f} |")
+    rows = alert_rows(results, "1w")
+    lines += ["", "**Levels to watch** (ranked by P(trigger) × |impact|):", ""]
+    if not rows:
+        lines.append(f"- None: every flip level is either <{ALERT_P:.0%} likely "
+                     f"to trigger this week or moves position by "
+                     f"<{ALERT_IMPACT:.2f}.")
+    for row in rows:
+        r = next(x for x in results if x["ticker"] == row["ticker"])
+        p3 = r["forecast"]["3d"]["levels"][row["lookback"]]["p_trigger"]
+        verb = "break down" if row["direction"] == "break_down" else "break up"
+        flow = "selling" if row["impact_if_triggered"] < 0 else "buying"
+        lines.append(
+            f"- **{row['ticker']} {row['level_now']:.2f} ({row['lookback']} "
+            f"momentum, {verb})** — {row['distance_pct']:+.1f}% from spot; "
+            f"P(trigger) **{p3:.0%}** in 3d, **{row['p_trigger']:.0%}** in 1w. "
+            f"Mean position impact **{row['impact_if_triggered']:+.2f}** "
+            f"({flow}). Threshold rolls to {row['level_at_horizon']:.2f} "
+            "in a week.")
+    lines += [
+        "",
+        f"Method: {MC_PATHS:,} driftless GBM paths at today's EWMA vol; the "
+        "threshold path is known history, so crossings are read off exactly. "
+        f"\"Big\" = |Δposition| ≥ {BIG_FLOW}. Δposition is a **model position "
+        "change (±1 = max), NOT a dollar amount** — flow magnitudes are not "
+        "modeled.",
+        "",
+    ]
+    return lines
+
+def render_forecast_en(r: dict) -> list[str]:
+    lines = ["", "Trigger probabilities:", "",
+             "| level | direction | dist | P(3d) | P(1w) | impact if hit |",
+             "|---|---|---|---|---|---|"]
+    for n in LOOKBACKS:
+        l3 = r["forecast"]["3d"]["levels"][n]
+        l5 = r["forecast"]["1w"]["levels"][n]
+        verb = "break down" if l5["direction"] == "break_down" else "break up"
+        lines.append(
+            f"| {n} momentum {l5['level_now']:.2f} | {verb} | "
+            f"{l5['distance_pct']:+.1f}% | {l3['p_trigger']:.0%} | "
+            f"{l5['p_trigger']:.0%} | {l5['impact_if_triggered']:+.2f} |")
+    return lines
+
 def render_md(results: list[dict]) -> str:
     lines = [f"# CTA replication report — {results[0]['as_of']}", ""]
+    lines += render_summary_en(results)
     for r in results:
         pct = r["position_percentile_10y"]
         lines += [
@@ -231,6 +373,7 @@ def render_md(results: list[dict]) -> str:
             lines.append(
                 f"- {name}: end {sc['end_price']:.2f} → position "
                 f"{sc['position_after']:+.2f} (Δ {sc['delta']:+.2f})")
+        lines += render_forecast_en(r)
         lines.append("")
     lines += [
         "---",
@@ -280,6 +423,17 @@ def interpret_zh(r: dict) -> list[str]:
         out.append(
             f"注意:即使未来一周横盘,阈值向前滚动也会让仓位降到 "
             f"{flat['position_after']:+.2f}(Δ{flat['delta']:+.2f})——基期价格正在快速抬高。")
+    f5 = r["forecast"]["1w"]
+    if f5["p_big_sell"] >= 0.33:
+        out.append(
+            f"⚠️ 一周内出现大幅减仓(Δ ≤ -{BIG_FLOW})的概率 {f5['p_big_sell']:.0%},"
+            f"期望 Δ {f5['expected_delta']:+.2f},5% 尾部到 {f5['delta_q05']:+.2f}"
+            "——机械卖压是本周主要风险。")
+    elif f5["p_big_buy"] >= 0.33:
+        out.append(
+            f"一周内出现大幅加仓(Δ ≥ +{BIG_FLOW})的概率 {f5['p_big_buy']:.0%},"
+            f"期望 Δ {f5['expected_delta']:+.2f},95% 尾部到 {f5['delta_q95']:+.2f}"
+            "——追多买盘是本周主要方向。")
     d3 = r["flip_levels"]["3m"]["distance_pct"]
     if pct > 90 and 0 <= d3 < 3:
         out.append("⚠️ 规则1触发:仓位>90分位且距3个月翻转位<3%——"
@@ -293,8 +447,78 @@ def interpret_zh(r: dict) -> list[str]:
     return out
 
 
+def alert_rows(results: list[dict], horizon: str) -> list[dict]:
+    """Levels worth watching, ranked by expected flow = P(trigger) × |impact|."""
+    rows = []
+    for r in results:
+        for n, lv in r["forecast"][horizon]["levels"].items():
+            if lv["p_trigger"] < ALERT_P:
+                continue
+            if abs(lv["impact_if_triggered"]) < ALERT_IMPACT:
+                continue
+            rows.append({"ticker": r["ticker"], "lookback": n, **lv,
+                         "urgency": lv["p_trigger"]
+                         * abs(lv["impact_if_triggered"])})
+    return sorted(rows, key=lambda x: -x["urgency"])
+
+def render_summary_zh(results: list[dict]) -> list[str]:
+    lines = ["## 本周关注 — 触发预警", ""]
+    lines += [
+        "| 标的 | 3日 E[Δ仓位] | 1周 E[Δ仓位] | 1周大幅减仓概率 | 1周大幅加仓概率 |"
+        " 1周仓位区间(5–95%) |",
+        "|---|---|---|---|---|---|",
+    ]
+    for r in results:
+        f3, f5 = r["forecast"]["3d"], r["forecast"]["1w"]
+        lines.append(
+            f"| {r['ticker']} | {f3['expected_delta']:+.2f} | "
+            f"{f5['expected_delta']:+.2f} | {f5['p_big_sell']:.0%} | "
+            f"{f5['p_big_buy']:.0%} | {f5['delta_q05']:+.2f} ~ "
+            f"{f5['delta_q95']:+.2f} |")
+    rows = alert_rows(results, "1w")
+    lines += ["", "**优先盯的价位**(按 触发概率 × 冲击 排序):", ""]
+    if not rows:
+        lines.append(f"- 无。所有翻转位在一周内触发概率均 <{ALERT_P:.0%},"
+                     f"或触发后仓位冲击 <{ALERT_IMPACT:.2f}——本周无迫近的机械流量。")
+    for row in rows:
+        r = next(x for x in results if x["ticker"] == row["ticker"])
+        p3 = r["forecast"]["3d"]["levels"][row["lookback"]]["p_trigger"]
+        verb = "跌破" if row["direction"] == "break_down" else "突破"
+        flow = "卖出" if row["impact_if_triggered"] < 0 else "买入"
+        lines.append(
+            f"- **{row['ticker']} {row['level_now']:.2f}"
+            f"({LOOKBACK_ZH[row['lookback']]}动量,{verb})** — "
+            f"距现价 {row['distance_pct']:+.1f}%;"
+            f"3日触发概率 **{p3:.0%}**,1周 **{row['p_trigger']:.0%}**。"
+            f"触发后平均仓位冲击 **{row['impact_if_triggered']:+.2f}**"
+            f"({flow})。一周后该阈值滚动到 {row['level_at_horizon']:.2f}。")
+    lines += [
+        "",
+        f"口径:2 万条无漂移 GBM 路径,波动率取当前 EWMA 值;阈值路径是已知的历史"
+        f"收盘价,逐日精确判定穿越。「大幅」= |Δ仓位| ≥ {BIG_FLOW}。"
+        "Δ仓位是**模型仓位变化(满格 ±1),不是美元规模**——"
+        "本模型不估算流量金额。",
+        "",
+    ]
+    return lines
+
+def render_forecast_zh(r: dict) -> list[str]:
+    lines = ["", "触发概率明细:", "",
+             "| 翻转位 | 方向 | 距现价 | 3日概率 | 1周概率 | 触发后仓位冲击 |",
+             "|---|---|---|---|---|---|"]
+    for n in LOOKBACKS:
+        l3 = r["forecast"]["3d"]["levels"][n]
+        l5 = r["forecast"]["1w"]["levels"][n]
+        verb = "跌破" if l5["direction"] == "break_down" else "突破"
+        lines.append(
+            f"| {LOOKBACK_ZH[n]}动量 {l5['level_now']:.2f} | {verb} | "
+            f"{l5['distance_pct']:+.1f}% | {l3['p_trigger']:.0%} | "
+            f"{l5['p_trigger']:.0%} | {l5['impact_if_triggered']:+.2f} |")
+    return lines
+
 def render_md_zh(results: list[dict]) -> str:
     lines = [f"# CTA 复制报告 — {results[0]['as_of']}", ""]
+    lines += render_summary_zh(results)
     for r in results:
         lines += [
             f"## {r['ticker']} — {TICKERS_ZH[r['ticker']]}",
@@ -328,6 +552,7 @@ def render_md_zh(results: list[dict]) -> str:
             lines.append(
                 f"- {SCENARIO_ZH[name]}:收于 {sc['end_price']:.2f} → 仓位 "
                 f"{sc['position_after']:+.2f}(Δ{sc['delta']:+.2f})")
+        lines += render_forecast_zh(r)
         lines += ["", "### 自动解读", ""]
         lines += [f"- {s}" for s in interpret_zh(r)]
         lines.append("")
