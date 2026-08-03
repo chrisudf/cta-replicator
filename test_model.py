@@ -154,6 +154,7 @@ def test_forecast():
           all(again["1w"]["levels"][n]["p_trigger"] == probs5[n]
               for n in LOOKBACKS))
 
+
 def test_forecast_far_barrier():
     print("flow forecast: unreachable barrier => ~zero trigger probability")
     # flat tape at very low vol, thresholds far below spot
@@ -163,6 +164,30 @@ def test_forecast_far_barrier():
     p12 = fc["1w"]["levels"]["12m"]["p_trigger"]
     check("12m level 60%+ below spot almost never fires in a week", p12 < 0.02,
           f"got {p12:.3f}")
+
+
+def test_partial_bar_guard():
+    print("partial-bar guard: intraday bar dropped, settled bar kept")
+    from unittest import mock
+    import cta_replicator as c
+    idx = pd.bdate_range("2026-06-01", periods=40)
+    s = pd.Series(np.arange(40, dtype=float) + 100, index=idx, name="TEST")
+    last = idx[-1].date()
+    cases = [("11:30", True), ("16:05", True), ("16:20", False), ("20:00", False)]
+    for hhmm, should_drop in cases:
+        fake = pd.Timestamp(f"{last} {hhmm}", tz="America/New_York")
+        with mock.patch.object(pd.Timestamp, "now", staticmethod(lambda tz=None: fake)):
+            out = c.drop_partial_bar(s.copy())
+        dropped = out.index[-1].date() != last
+        check(f"{hhmm} ET -> {'drop' if should_drop else 'keep'}",
+              dropped == should_drop, f"dropped={dropped}")
+    # a bar from a previous session is never dropped, whatever the clock says
+    fake = pd.Timestamp(f"{idx[-1].date()} 11:30", tz="America/New_York")
+    older = s.iloc[:-1]
+    with mock.patch.object(pd.Timestamp, "now", staticmethod(lambda tz=None: fake)):
+        out = c.drop_partial_bar(older.copy())
+    check("yesterday's bar kept during today's session", len(out) == len(older))
+
 
 def test_percentile():
     print("mid-rank percentile on a hand-checkable series")
@@ -177,7 +202,8 @@ def test_percentile():
 def main() -> int:
     for fn in [test_flip_threshold_indexing, test_no_lookahead, test_ladder,
                test_scenarios, test_drift_window, test_forecast,
-               test_forecast_far_barrier, test_percentile]:
+               test_forecast_far_barrier, test_partial_bar_guard,
+               test_percentile]:
         fn()
         print()
     if FAILURES:

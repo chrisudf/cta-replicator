@@ -48,6 +48,10 @@ BIG_FLOW = 0.25                     # |Δposition| that counts as a large flow
 ALERT_P = 0.20                      # min trigger probability to surface a level
 ALERT_IMPACT = 0.10                 # min |position impact| to surface a level
 
+MARKET_TZ = "America/New_York"      # data is US close-to-close
+MARKET_CLOSE_H = 16
+SETTLE_BUFFER_MIN = 15              # let the closing print settle before trusting it
+
 ROOT = Path(__file__).resolve().parent
 REPORTS = ROOT / "reports"
 
@@ -57,13 +61,42 @@ def force_utf8_io() -> None:
 
     Windows consoles default to cp1252 and raise UnicodeEncodeError. No-op on
     macOS/Linux, which are already UTF-8. Guarded because these are not always
-    real TextIOWrapper objects (pytest capture, some redirect wrappers).
+    real TextIOWrapper objects (pytest capture, some redirect wrappers). stderr
+    matters too: the partial-bar warning is written there.
     """
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8")
         except (AttributeError, OSError):
             pass
+
+
+def drop_partial_bar(close: pd.Series) -> pd.Series:
+    """Drop today's bar if the US session has not settled yet.
+
+    Yahoo's daily endpoint serves an in-progress bar while the market is open,
+    so an intraday run would treat a live quote as a close: signals, flip levels
+    and the whole forecast would be built on a price that is still moving. The
+    model is close-to-close only, so the partial bar is dropped and the report
+    is stamped with the last completed session.
+    """
+    now_et = pd.Timestamp.now(tz=MARKET_TZ)
+    settled = (now_et.hour > MARKET_CLOSE_H
+               or (now_et.hour == MARKET_CLOSE_H
+                   and now_et.minute >= SETTLE_BUFFER_MIN))
+    if close.index[-1].date() == now_et.date() and not settled:
+        print(f"[warn] {close.name}: dropping in-progress bar for "
+              f"{close.index[-1].date()} — US session still open "
+              f"({now_et:%H:%M} ET)", file=sys.stderr)
+        return close.iloc[:-1]
+    return close
+
+
+def session_age(close: pd.Series) -> int:
+    """US trading days between the last bar and now — 0 on a normal run."""
+    last = pd.Timestamp(close.index[-1].date())
+    now_et = pd.Timestamp.now(tz=MARKET_TZ).tz_localize(None).normalize()
+    return max(0, len(pd.bdate_range(last, now_et)) - 1)
 
 
 def fetch_closes(ticker: str) -> pd.Series:
@@ -76,7 +109,7 @@ def fetch_closes(ticker: str) -> pd.Series:
         close = close.iloc[:, 0]
     close = close.dropna()
     close.name = ticker
-    return close
+    return drop_partial_bar(close)
 
 
 def ewma_vol(returns: pd.Series, lam: float = EWMA_LAMBDA) -> pd.Series:
@@ -194,6 +227,7 @@ def _simulate_closes(spot: float, vol_ann: float, days: int,
     shocks = rng.normal(-0.5 * sig_d ** 2, sig_d, size=(MC_PATHS, days))
     return spot * np.exp(np.cumsum(shocks, axis=1))
 
+
 def flow_forecast(close: pd.Series, pos: pd.DataFrame) -> dict:
     """Probability each flip level triggers within 3d/1w, and the flow it fires.
 
@@ -259,6 +293,7 @@ def flow_forecast(close: pd.Series, pos: pd.DataFrame) -> dict:
         }
     return out
 
+
 def analyze(ticker: str) -> dict:
     close = fetch_closes(ticker)
     pos = build_positions(close)
@@ -278,6 +313,7 @@ def analyze(ticker: str) -> dict:
         "ladder": composite_ladder(close, pos),
         "scenarios": tape_scenarios(close),
         "forecast": flow_forecast(close, pos),
+        "sessions_stale": session_age(close),
     }
 
 
@@ -322,6 +358,7 @@ def render_summary_en(results: list[dict]) -> list[str]:
     ]
     return lines
 
+
 def render_forecast_en(r: dict) -> list[str]:
     lines = ["", "Trigger probabilities:", "",
              "| level | direction | dist | P(3d) | P(1w) | impact if hit |",
@@ -336,6 +373,7 @@ def render_forecast_en(r: dict) -> list[str]:
             f"{l5['p_trigger']:.0%} | {l5['impact_if_triggered']:+.2f} |")
     return lines
 
+
 LEGEND_EN = [
     "> **Units** — three different scales in this report, do not mix them up:",
     "> - **position / Δposition**: model scale, `±1` = max. `+0.63` is 63% of a "
@@ -349,8 +387,15 @@ LEGEND_EN = [
     "",
 ]
 
+
 def render_md(results: list[dict]) -> str:
-    lines = [f"# CTA replication report — {results[0]['as_of']}", ""]
+    lines = [f"# CTA replication report — {results[0]['as_of']} "
+             "(US close, source: Yahoo Finance)", ""]
+    stale = max(r["sessions_stale"] for r in results)
+    if stale > 0:
+        lines += [f"> ⚠️ **Data is {stale} US session(s) stale** — last close "
+                  f"{results[0]['as_of']}. US holiday, or the feed is behind.",
+                  ""]
     lines += LEGEND_EN
     lines += render_summary_en(results)
     for r in results:
@@ -434,6 +479,7 @@ def percentile_desc_zh(pct: float) -> str:
         return "相对历史偏低"
     return "相对历史极低"
 
+
 def interpret_zh(r: dict) -> list[str]:
     """把当天数字翻译成人话 + 自动核对 README 里的交易规则。"""
     out = []
@@ -495,6 +541,7 @@ def alert_rows(results: list[dict], horizon: str) -> list[dict]:
                          * abs(lv["impact_if_triggered"])})
     return sorted(rows, key=lambda x: -x["urgency"])
 
+
 def render_summary_zh(results: list[dict]) -> list[str]:
     lines = ["## 本周关注 — 触发预警", ""]
     lines += [
@@ -536,6 +583,7 @@ def render_summary_zh(results: list[dict]) -> list[str]:
     ]
     return lines
 
+
 def render_forecast_zh(r: dict) -> list[str]:
     lines = ["", "触发概率明细:", "",
              "| 翻转位 | 方向 | 距现价 | 3日概率 | 1周概率 | 触发后仓位冲击 |",
@@ -549,6 +597,7 @@ def render_forecast_zh(r: dict) -> list[str]:
             f"{l5['distance_pct']:+.1f}% | {l3['p_trigger']:.0%} | "
             f"{l5['p_trigger']:.0%} | {l5['impact_if_triggered']:+.2f} |")
     return lines
+
 
 LEGEND_ZH = [
     "> **口径速查**——报告里混着三种量纲,别读串:",
@@ -570,8 +619,11 @@ def staleness_zh(results: list[dict]) -> list[str]:
     return [f"> ⚠️ **数据滞后 {stale} 个美股交易日**——最后收盘 "
             f"{results[0]['as_of']},可能是美股假日,或数据源未更新。", ""]
 
+
 def render_md_zh(results: list[dict]) -> str:
-    lines = [f"# CTA 复制报告 — {results[0]['as_of']}", ""]
+    lines = [f"# CTA 复制报告 — {results[0]['as_of']}"
+             f"(美股收盘,数据源 Yahoo Finance)", ""]
+    lines += staleness_zh(results)
     lines += LEGEND_ZH
     lines += render_summary_zh(results)
     for r in results:
