@@ -11,8 +11,8 @@ import sys
 import numpy as np
 import pandas as pd
 
-from cta_replicator import (LOOKBACKS, build_positions, composite_ladder,
-                            flip_levels, tape_scenarios)
+from cta_replicator import (LOOKBACKS, SCENARIO_DAYS, build_positions,
+                            composite_ladder, flip_levels, tape_scenarios)
 
 FAILURES = []
 
@@ -106,6 +106,21 @@ def test_scenarios():
           np.isclose(sc["down_5%"]["end_price"], 180.0 * 0.95))
 
 
+def test_drift_window():
+    print("flip drift window covers days 1..5 ahead, not today")
+    close = mkseries(np.linspace(100, 200, 400))
+    fl = flip_levels(close)
+    for name, lb in LOOKBACKS.items():
+        want = close.iloc[-lb: -lb + SCENARIO_DAYS]
+        check(f"{name} drift min == close[-{lb}:][:5].min()",
+              np.isclose(fl[name]["drift_next5d_min"], float(want.min())))
+        check(f"{name} drift max == close[-{lb}:][:5].max()",
+              np.isclose(fl[name]["drift_next5d_max"], float(want.max())))
+        # today's threshold must be excluded (series is strictly increasing)
+        check(f"{name} drift excludes today's threshold",
+              fl[name]["drift_next5d_min"] > fl[name]["level"])
+
+
 def test_percentile():
     print("mid-rank percentile on a hand-checkable series")
     from cta_replicator import position_percentile
@@ -118,7 +133,7 @@ def test_percentile():
 
 def main() -> int:
     for fn in [test_flip_threshold_indexing, test_no_lookahead, test_ladder,
-               test_scenarios, test_percentile]:
+               test_scenarios, test_drift_window, test_percentile]:
         fn()
         print()
     if FAILURES:

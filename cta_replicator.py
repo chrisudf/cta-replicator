@@ -116,7 +116,9 @@ def flip_levels(close: pd.Series) -> dict:
     levels = {}
     for name, lb in LOOKBACKS.items():
         threshold = float(close.iloc[-1 - lb])
-        drift = close.iloc[-1 - lb: -1 - lb + SCENARIO_DAYS]
+        # day d ahead compares against close[-1-lb+d], so the next 5 sessions
+        # are d = 1..SCENARIO_DAYS — today's own threshold is not part of it
+        drift = close.iloc[-lb: -lb + SCENARIO_DAYS]
         levels[name] = {
             "level": threshold,
             "distance_pct": (spot / threshold - 1.0) * 100,
