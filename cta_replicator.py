@@ -15,6 +15,7 @@ day t uses only closes up to t; backtest return day t = position[t-1] * ret[t].
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from datetime import date
@@ -33,6 +34,11 @@ PCTL_WINDOW = 2520         # ~10y rolling window for position percentile
 SCENARIOS = {"flat": 0.0, "up_2.5%": 0.025, "down_2.5%": -0.025,
              "down_5%": -0.05, "down_7.5%": -0.075}
 SCENARIO_DAYS = 5
+
+TICKERS_ZH = {"SPY": "ES 代理(标普500)", "QQQ": "NQ 代理(纳指100)"}
+LOOKBACK_ZH = {"1m": "1个月", "3m": "3个月", "6m": "6个月", "12m": "12个月"}
+SCENARIO_ZH = {"flat": "横盘", "up_2.5%": "涨2.5%", "down_2.5%": "跌2.5%",
+               "down_5%": "跌5%", "down_7.5%": "跌7.5%"}
 
 ROOT = Path(__file__).resolve().parent
 REPORTS = ROOT / "reports"
@@ -234,11 +240,113 @@ def render_md(results: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def position_desc_zh(p: float) -> str:
+    if p >= 0.99:
+        return "满仓多(顶格)"
+    if p >= 0.6:
+        return "重仓多"
+    if p >= 0.2:
+        return "中等偏多"
+    if p > -0.2:
+        return "接近中性"
+    if p > -0.6:
+        return "中等偏空"
+    if p > -0.99:
+        return "重仓空"
+    return "满仓空(顶格)"
+
+
+def interpret_zh(r: dict) -> list[str]:
+    """把当天数字翻译成人话 + 自动核对 README 里的交易规则。"""
+    out = []
+    p, pct = r["position"], r["position_percentile_10y"]
+    out.append(f"当前仓位 {p:+.2f}({position_desc_zh(p)}),处于 10 年第 {pct:.0f} 分位。")
+    shorts = [n for n in LOOKBACKS if r["signals"][n] < 0]
+    if shorts:
+        names = "、".join(LOOKBACK_ZH[n] for n in shorts)
+        levels = "、".join(f"{r['flip_levels'][n]['level']:.2f}" for n in shorts)
+        out.append(f"已翻空的信号:{names}(翻转位 {levels},在现价上方,收复才转多)。")
+    below = {n: fl for n, fl in r["flip_levels"].items() if fl["distance_pct"] > 0}
+    if below:
+        n, fl = min(below.items(), key=lambda kv: kv[1]["distance_pct"])
+        out.append(
+            f"下一道减仓触发位:{LOOKBACK_ZH[n]}动量 {fl['level']:.2f}"
+            f"(现价下方 {fl['distance_pct']:.1f}%;按 ±1.5% 区域理解,"
+            f"未来一周该阈值漂移到 {fl['drift_next5d_min']:.2f}–{fl['drift_next5d_max']:.2f})。")
+    flat = r["scenarios"]["flat"]
+    if flat["delta"] <= -0.10:
+        out.append(
+            f"注意:即使未来一周横盘,阈值向前滚动也会让仓位降到 "
+            f"{flat['position_after']:+.2f}(Δ{flat['delta']:+.2f})——基期价格正在快速抬高。")
+    d3 = r["flip_levels"]["3m"]["distance_pct"]
+    if pct > 90 and 0 <= d3 < 3:
+        out.append("⚠️ 规则1触发:仓位>90分位且距3个月翻转位<3%——"
+                   "不开新裸卖put,只做spread或减半。")
+    if pct < 20:
+        out.append("规则2观察:仓位已在低分位——若EWMA波动率从峰值回落,"
+                   "进入4–8周卖put/买LEAP窗口。")
+    if pct > 95:
+        out.append("规则3检查:仓位>95分位——若VIX<15,"
+                   "买60–90天指数put spread(VIX需人工确认)。")
+    return out
+
+
+def render_md_zh(results: list[dict]) -> str:
+    lines = [f"# CTA 复制报告 — {results[0]['as_of']}", ""]
+    for r in results:
+        lines += [
+            f"## {r['ticker']} — {TICKERS_ZH[r['ticker']]}",
+            "",
+            f"- 现价:**{r['spot']:.2f}**  |  年化波动率(EWMA):"
+            f"**{r['vol_annualized_pct']:.1f}%**  |  杠杆:"
+            f"{r['leverage']:.2f}x(上限 {MAX_LEV}x)",
+            f"- 信号(1/3/6/12月):"
+            + " / ".join("+" if r["signals"][n] > 0 else "−" for n in LOOKBACKS),
+            f"- **仓位:{r['position']:+.2f}**(满格=±1)  |  10年分位:"
+            f"**{r['position_percentile_10y']:.0f}**",
+            "",
+            "| 翻转位 | 价格 | 距现价 | 未来5日漂移区间 |",
+            "|---|---|---|---|",
+        ]
+        for name, fl in r["flip_levels"].items():
+            lines.append(
+                f"| {LOOKBACK_ZH[name]}动量 | {fl['level']:.2f} | "
+                f"{fl['distance_pct']:+.1f}% | "
+                f"{fl['drift_next5d_min']:.2f}–{fl['drift_next5d_max']:.2f} |")
+        lines += ["", "仓位阶梯(每破一档的目标仓位,波动率按当前值固定):", ""]
+        for rung in r["ladder"]:
+            top = f"{rung['zone_top']:.2f}" if rung["zone_top"] else "∞"
+            bottom = f"{rung['zone_bottom']:.2f}" if rung["zone_bottom"] else "…"
+            marker = "  ← 现价在此区间" if rung["spot_here"] else ""
+            lines.append(
+                f"- {top} → {bottom}:仓位 {rung['position']:+.2f}"
+                f"({rung['signals_short']}/4 信号翻空){marker}")
+        lines += ["", "未来5日情景推演:", ""]
+        for name, sc in r["scenarios"].items():
+            lines.append(
+                f"- {SCENARIO_ZH[name]}:收于 {sc['end_price']:.2f} → 仓位 "
+                f"{sc['position_after']:+.2f}(Δ{sc['delta']:+.2f})")
+        lines += ["", "### 自动解读", ""]
+        lines += [f"- {s}" for s in interpret_zh(r)]
+        lines.append("")
+    lines += [
+        "---",
+        "模型:21/63/126/252日 sign 动量等权;EWMA(0.94) 波动率;"
+        f"{TARGET_VOL:.0%} 目标波动率,{MAX_LEV}x 杠杆上限,仓位截断 ±1。"
+        "翻转位是 ±1.5% 的区域不是精确线;不估算美元流量规模。",
+    ]
+    return "\n".join(lines)
+
+
 def main() -> None:
+    ap = argparse.ArgumentParser(description="CTA replication daily report")
+    ap.add_argument("--lang", choices=["zh", "en"], default="zh",
+                    help="report language (default zh)")
+    args = ap.parse_args()
     force_utf8_io()
     REPORTS.mkdir(exist_ok=True)
     results = [analyze(t) for t in TICKERS]
-    md = render_md(results)
+    md = render_md_zh(results) if args.lang == "zh" else render_md(results)
     today = results[0]["as_of"]
     (REPORTS / f"{today}.md").write_text(md, encoding="utf-8")
     (REPORTS / "latest.json").write_text(

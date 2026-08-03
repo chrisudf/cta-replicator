@@ -39,9 +39,9 @@ def stats(name: str, r: pd.Series) -> None:
     sharpe = ann_ret / ann_vol if ann_vol > 0 else float("nan")
     monthly = r.resample("ME").sum()
     print(f"\n{name}  ({r.index[0].date()} → {r.index[-1].date()})")
-    print(f"  ann return {ann_ret:+.1%}  ann vol {ann_vol:.1%}  "
+    print(f"  年化收益 {ann_ret:+.1%}  年化波动 {ann_vol:.1%}  "
           f"Sharpe {sharpe:.2f}")
-    print(f"  daily skew {r.skew():+.2f}   monthly win rate "
+    print(f"  日收益偏度 {r.skew():+.2f}   月度胜率 "
           f"{(monthly > 0).mean():.0%}")
     for y in CRISIS_YEARS:
         yr = r[r.index.year == y]
@@ -54,15 +54,15 @@ def etf_check(strat: pd.Series) -> None:
         try:
             etf_ret = fetch_closes(etf).pct_change().dropna()
         except Exception as e:  # ETF data optional; keep validation running
-            print(f"  {etf}: fetch failed ({e})")
+            print(f"  {etf}: 数据获取失败({e})")
             continue
         joined = pd.concat([strat.rename("model"), etf_ret.rename("etf")],
                            axis=1).dropna()
         r = joined["model"].corr(joined["etf"])
         big = joined[joined["etf"].abs() > joined["etf"].std() * 1.5]
         agree = (np.sign(big["model"]) == np.sign(big["etf"])).mean()
-        print(f"  vs {etf}: n={len(joined)}  daily corr {r:+.2f}  "
-              f"sign agreement on big ETF days {agree:.0%}")
+        print(f"  vs {etf}: 样本 {len(joined)} 天  日相关 {r:+.2f}  "
+              f"ETF大动作日方向一致率 {agree:.0%}")
 
 
 def main() -> None:
@@ -72,13 +72,16 @@ def main() -> None:
     combo = pd.concat([spy.rename("spy"), qqq.rename("qqq")], axis=1)
     combo = combo.dropna().mean(axis=1)
 
-    stats("SPY trend model", spy)
-    stats("QQQ trend model", qqq)
-    stats("Combined (equal weight)", combo)
+    stats("SPY 趋势模型", spy)
+    stats("QQQ 趋势模型", qqq)
+    stats("组合(等权)", combo)
 
-    print("\nExternal check vs managed-futures ETFs "
-          "(equity-only vs multi-asset — expect moderate positive corr):")
+    print("\n怎么读:月度胜率 50-60%、危机年(2008/2020)为正 = 趋势模型行为正常;"
+          "\n2022 为负属预期——该年 CTA 利润在债券/商品空头腿,本模型只复制股指腿。")
+    print("\n外部验证 vs 管理期货 ETF(本模型仅股指 vs 它们多资产,预期中等正相关):")
     etf_check(combo)
+    print("  参考基准:DBMF 日相关 +0.2~0.4 且方向一致率 >60% 即合格;"
+          "\n  KMLM 相关≈0 是阴性对照(其指数不含股指)。")
 
 
 if __name__ == "__main__":
