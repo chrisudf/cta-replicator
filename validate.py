@@ -19,7 +19,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from cta_replicator import build_positions, fetch_closes
+from cta_replicator import build_positions, fetch_closes, force_utf8_io
 
 CRISIS_YEARS = [2008, 2020, 2022]
 
@@ -66,6 +66,7 @@ def etf_check(strat: pd.Series) -> None:
 
 
 def main() -> None:
+    force_utf8_io()
     spy = model_returns("SPY")
     qqq = model_returns("QQQ")
     combo = pd.concat([spy.rename("spy"), qqq.rename("qqq")], axis=1)

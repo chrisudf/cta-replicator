@@ -38,6 +38,20 @@ ROOT = Path(__file__).resolve().parent
 REPORTS = ROOT / "reports"
 
 
+def force_utf8_io() -> None:
+    """Make stdout and stderr UTF-8 safe for the ∞ / → / CJK in the reports.
+
+    Windows consoles default to cp1252 and raise UnicodeEncodeError. No-op on
+    macOS/Linux, which are already UTF-8. Guarded because these are not always
+    real TextIOWrapper objects (pytest capture, some redirect wrappers).
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, OSError):
+            pass
+
+
 def fetch_closes(ticker: str) -> pd.Series:
     df = yf.download(ticker, period="max", interval="1d",
                      auto_adjust=True, progress=False)
@@ -221,12 +235,15 @@ def render_md(results: list[dict]) -> str:
 
 
 def main() -> None:
+    force_utf8_io()
     REPORTS.mkdir(exist_ok=True)
     results = [analyze(t) for t in TICKERS]
     md = render_md(results)
     today = results[0]["as_of"]
-    (REPORTS / f"{today}.md").write_text(md)
-    (REPORTS / "latest.json").write_text(json.dumps(results, indent=2))
+    (REPORTS / f"{today}.md").write_text(md, encoding="utf-8")
+    (REPORTS / "latest.json").write_text(
+        json.dumps(results, indent=2), encoding="utf-8"
+    )
     print(md)
 
 
