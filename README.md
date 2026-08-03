@@ -1,6 +1,8 @@
 # cta-replicator
 
-简化 CTA 趋势跟踪复制模型,估算 CTA 在美股股指(ES/NQ,用 SPY/QQQ 复权日线代理)上的仓位方向、10 年分位数和 flip levels。用于交易环境判断,不用于预测美元流量规模。
+简化 CTA 趋势跟踪复制模型,估算 CTA 在美股股指(ES/NQ,用 SPY/QQQ 复权日线代理)上的仓位方向、10 年分位数和 flip levels,并预测未来 3 日 / 1 周内触发机械买卖的概率。用于交易环境判断,**不预测美元流量规模**。
+
+跨平台:Windows 和 macOS/Linux 都可运行,含各自的定时任务脚本。
 
 ## 模型
 
@@ -9,29 +11,101 @@
 - 杠杆:15% 目标波动率 ÷ EWMA(λ=0.94) 已实现波动率,上限 2x
 - 仓位 = composite × 杠杆,截断到 [−1, +1]
 - 分位数:仓位在过去 10 年(2520 交易日)中的 mid-rank 百分位
+- 触发预测:2 万条无漂移 GBM 路径,逐日判定是否穿越翻转阈值(阈值路径是已知历史收盘价,精确处理其逐日漂移);路径上同步更新 EWMA 波动率再重算杠杆,因此包含"下跌 → 波动率升 → 杠杆降 → 追加卖出"的反馈
+
+## 安装
+
+依赖只有 3 个:`numpy`、`pandas`、`yfinance`。
+
+**Windows(PowerShell)**
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+**macOS / Linux**
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
 
 ## 运行
 
-```bash
-.venv/bin/python cta_replicator.py    # 日报 → reports/YYYY-MM-DD.md + latest.json
-.venv/bin/python validate.py          # 回测统计 + DBMF/KMLM 相关性验证
+**Windows**
+
+```powershell
+.venv\Scripts\python.exe cta_replicator.py            # 日报(中文)
+.venv\Scripts\python.exe cta_replicator.py --lang en  # 英文
+.venv\Scripts\python.exe validate.py                  # 回测 + ETF 相关性验证
+.venv\Scripts\python.exe test_model.py                # 回归测试
 ```
 
-## 每日自动运行(launchd)
-
-北京时间不适用——布里斯班时间每天 08:15(美股收盘后)运行:
+**macOS / Linux**
 
 ```bash
-cp com.zoez.cta-replicator.plist ~/Library/LaunchAgents/
-launchctl load ~/Library/LaunchAgents/com.zoez.cta-replicator.plist
+.venv/bin/python cta_replicator.py
+.venv/bin/python cta_replicator.py --lang en
+.venv/bin/python validate.py
+.venv/bin/python test_model.py
 ```
+
+输出:`reports/YYYY-MM-DD.md` + `reports/latest.json`(含全部原始数值,便于程序消费)。
+
+## 数据来源与运行时点
+
+- **来源**:Yahoo Finance(`yfinance`),日线复权收盘价,免费无 key
+- **盘中不可信**:Yahoo 的日线接口在美股开盘期间返回**未收盘的实时 bar**。代码已内置防护——美东 16:15 前若最后一根 bar 是当天的,自动丢弃并向 stderr 告警,报告退回上一个完整交易日
+- **数据新鲜度**:报告顶部会标注,滞后超过 1 个交易日显示 ⚠️(美股假日或数据源卡住)
+- **建议时点**:美股收盘是布里斯班时间 **06:00**(美夏令时)/ **07:00**(美冬令时),默认调度设在 **08:15 AEST**,两种情况都有充足缓冲。避免在布里斯班 23:30–06:00 手动运行(正值美股盘中)
+
+**分红复权的坑**:`auto_adjust=True` 意味着历史价做了复权,所以报告里的长周期翻转位(如 12 个月的 627.51)**不等于当时 K 线上的实际收盘价**(实际约高 1.2%)。但作为**今天的触发价它是准确的**——最新 bar 复权因子为 1,可直接挂单。副作用:真实 CTA 交易的 ES 期货是价格回报不含分红,12 个月窗口上约有 1.2% 的系统性偏差,会让长周期信号略偏多。
+
+## 每日自动运行
+
+**Windows(Task Scheduler)**
+
+```powershell
+.\schedule_windows.ps1                # 每天 08:15
+.\schedule_windows.ps1 -At 09:00      # 换时间
+.\schedule_windows.ps1 -Remove        # 取消
+```
+
+以当前用户身份运行,无需管理员权限。机器在预定时间处于睡眠时会在唤醒后补跑(`StartWhenAvailable`)。日志:`reports/scheduled.log`。
+
+**macOS(launchd)**
+
+```bash
+chmod +x schedule_macos.sh
+./schedule_macos.sh                   # 每天 08:15
+./schedule_macos.sh 9 0               # 换时间(HH MM)
+./schedule_macos.sh --remove          # 取消
+```
+
+plist 按脚本实际所在路径生成,repo 移动后重跑即可。日志:`reports/scheduled.log`。
+
+> 仓库里的 `com.zoez.cta-replicator.plist` 是最初手写的版本,`/Users/zoez/...` 写死在里面。用上面的脚本代替它。
 
 ## 读报告的方法
 
+报告里混着**三种量纲**,顶部有口径速查,别读串:
+
+| 量纲 | 含义 | 易错点 |
+|---|---|---|
+| 仓位 / Δ仓位 | 模型刻度,±1 = 满仓 | `+0.63` 是六成三个满仓,**不是 0.63%**,更不是美元 |
+| 距现价 / 漂移 % | 相对当前价格的涨跌幅 | `0.2%` 在 747 上约 1.5 点 |
+| 分位 | 仓位在近 10 年 2520 天中的排名 | 模型长期偏多(约 77% 的日子仓位为正,SPY 中位数 +0.99),**正仓位配低分位很正常** |
+
+各段落:
+
+- **本周关注(顶部)**:3 日 / 1 周的期望仓位变化、大幅增减仓概率、以及按 `触发概率 × 冲击` 排序的优先盯盘价位。这是全篇最可操作的部分
 - **position + 10y percentile**:>90 分位 = 买盘燃料耗尽,只剩下跌方向有 flow;<20 分位 = 机械卖压已释放
-- **flip levels**:当 ±1.5% 的区域用,不是精确线。5d drift range 给出该阈值未来一周的漂移范围
+- **flip levels**:当 ±1.5% 的**区域**用,不是精确线(该 ±1.5% 是经验值,非计算所得)。5d drift range 给出该阈值未来一周的漂移范围
 - **ladder**:价格每跌破一档,composite 掉一档,对应新的目标仓位
 - **tape scenarios**:5 天合成路径(含 flat)后模型仓位的变化——flat tape 也可能触发减仓(阈值向前滚动)
+- **触发概率明细**:每道翻转位的 3 日 / 1 周触发概率 + 触发后的平均仓位冲击。注意低概率高冲击的组合(尾部风险来源)
+- **自动解读**:白话总结 + 自动核对下面的交易规则 1/2/3
 
 ## 交易规则(和扫描器输出对应)
 
@@ -40,8 +114,18 @@ launchctl load ~/Library/LaunchAgents/com.zoez.cta-replicator.plist
 3. 保护:percentile > 95 且 VIX < 15 → 买 60–90 天指数 put spread
 4. LEAP 入场遇 flip level 邻近时:不作一票否决,改为半仓入 + 破位/收复后补(见 2026-08-01 讨论)
 
+规则 1–3 已在报告的「自动解读」里自动核对并提示(规则 3 的 VIX 条件需人工确认)。
+
 ## 已知局限
 
 - 只复制股指腿。2022 年式的 CTA 利润(债券/商品空头)不在模型内,validate.py 里 2022 为负是预期行为
 - 各投行模型互相之间也差 ~20 分位;本模型和它们的吻合度在方向和分位数层面,美元流量估算不做
 - KMLM 相关性 ≈ 0 是阴性对照(该指数不含股指)
+- 触发预测是**风险度量不是方向预测**:GBM 无漂移、波动率取当前 EWMA 值并在整个预测期保持,回答的是"什么都不知道的前提下本周撞线的概率"
+- Δ仓位是模型仓位变化,**不是美元规模**——本模型不估算流量金额
+
+## 开发
+
+`test_model.py` 是无网络的合成数据回归测试(9 组),不需要 pytest,直接跑即可;也兼容 `pytest test_model.py`。
+
+行尾由 `.gitattributes` 锁定为 LF。`core.autocrlf` 在 Windows 上默认会把工作区转成 CRLF,导致两个平台生成的 patch 互相打不上——这条规则消除了该问题。

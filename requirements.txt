@@ -1,0 +1,4 @@
+# Runtime deps. Tests need nothing extra — test_model.py runs standalone.
+numpy>=2.0
+pandas>=2.2
+yfinance>=0.2.40
