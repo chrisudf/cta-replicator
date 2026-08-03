@@ -336,8 +336,22 @@ def render_forecast_en(r: dict) -> list[str]:
             f"{l5['p_trigger']:.0%} | {l5['impact_if_triggered']:+.2f} |")
     return lines
 
+LEGEND_EN = [
+    "> **Units** — three different scales in this report, do not mix them up:",
+    "> - **position / Δposition**: model scale, `±1` = max. `+0.63` is 63% of a "
+    "max long — **not 0.63%, not a dollar amount**.",
+    "> - **dist / drift %**: percent of the current price. `0.2%` is ~1.5 points "
+    "on 747. Flip levels are ±1.5% **zones** (rule of thumb, not computed).",
+    "> - **percentile**: rank of today's position within the last 2520 sessions "
+    "— how much room is left to add or cut. The model is structurally long "
+    "(~77% of days positive), so **a positive position at a low percentile is "
+    "normal**.",
+    "",
+]
+
 def render_md(results: list[dict]) -> str:
     lines = [f"# CTA replication report — {results[0]['as_of']}", ""]
+    lines += LEGEND_EN
     lines += render_summary_en(results)
     for r in results:
         pct = r["position_percentile_10y"]
@@ -401,11 +415,31 @@ def position_desc_zh(p: float) -> str:
     return "满仓空(顶格)"
 
 
+def percentile_desc_zh(pct: float) -> str:
+    """分位的定性描述。
+
+    和 position_desc_zh 是两个维度:后者说绝对方向和大小,这里说相对自己的
+    历史算高算低。模型长期偏多(近十年约 77% 的交易日仓位为正,中位数 +0.7~1.0),
+    所以「仓位为正」和「分位高」完全不是一回事——+0.29 是净多头,却只排 28 分位。
+    """
+    if pct != pct:  # NaN: 历史不足一年
+        return "历史样本不足"
+    if pct >= 90:
+        return "相对历史极高"
+    if pct >= 70:
+        return "相对历史偏高"
+    if pct > 30:
+        return "相对历史居中"
+    if pct > 10:
+        return "相对历史偏低"
+    return "相对历史极低"
+
 def interpret_zh(r: dict) -> list[str]:
     """把当天数字翻译成人话 + 自动核对 README 里的交易规则。"""
     out = []
     p, pct = r["position"], r["position_percentile_10y"]
-    out.append(f"当前仓位 {p:+.2f}({position_desc_zh(p)}),处于 10 年第 {pct:.0f} 分位。")
+    out.append(f"当前仓位 {p:+.2f}({position_desc_zh(p)},{percentile_desc_zh(pct)}),"
+               f"处于 10 年第 {pct:.0f} 分位。")
     shorts = [n for n in LOOKBACKS if r["signals"][n] < 0]
     if shorts:
         names = "、".join(LOOKBACK_ZH[n] for n in shorts)
@@ -516,8 +550,29 @@ def render_forecast_zh(r: dict) -> list[str]:
             f"{l5['p_trigger']:.0%} | {l5['impact_if_triggered']:+.2f} |")
     return lines
 
+LEGEND_ZH = [
+    "> **口径速查**——报告里混着三种量纲,别读串:",
+    "> - **仓位 / Δ仓位**:模型刻度,`±1` = 满仓。`+0.63` 是六成三个满仓,"
+    "**不是 0.63%,也不是美元金额**。",
+    f"> - **距现价 / 漂移 %**:相对当前价格的涨跌幅。`0.2%` 在 747 上约 1.5 点。"
+    f"翻转位按 ±1.5% 的**区域**用(经验值,非计算所得)。",
+    "> - **分位**:该仓位在近 10 年 2520 个交易日中的排名,衡量"
+    "「还剩多少加减仓空间」。模型长期偏多(约 77% 的日子仓位为正),"
+    "所以**正仓位配低分位很正常**。",
+    "",
+]
+
+
+def staleness_zh(results: list[dict]) -> list[str]:
+    stale = max(r["sessions_stale"] for r in results)
+    if stale <= 0:
+        return []
+    return [f"> ⚠️ **数据滞后 {stale} 个美股交易日**——最后收盘 "
+            f"{results[0]['as_of']},可能是美股假日,或数据源未更新。", ""]
+
 def render_md_zh(results: list[dict]) -> str:
     lines = [f"# CTA 复制报告 — {results[0]['as_of']}", ""]
+    lines += LEGEND_ZH
     lines += render_summary_zh(results)
     for r in results:
         lines += [
