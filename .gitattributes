@@ -1,0 +1,10 @@
+# Keep the working tree LF on every platform, regardless of core.autocrlf.
+# Without this, Windows checkouts get CRLF while macOS gets LF, and any patch
+# generated on one side fails to apply on the other ("different line endings").
+* text=auto eol=lf
+
+# Reports and source are UTF-8 with ∞ / → / CJK — never treat as binary.
+*.py    text eol=lf
+*.md    text eol=lf
+*.json  text eol=lf
+*.plist text eol=lf

@@ -15,6 +15,7 @@ day t uses only closes up to t; backtest return day t = position[t-1] * ret[t].
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from datetime import date
@@ -34,8 +35,68 @@ SCENARIOS = {"flat": 0.0, "up_2.5%": 0.025, "down_2.5%": -0.025,
              "down_5%": -0.05, "down_7.5%": -0.075}
 SCENARIO_DAYS = 5
 
+TICKERS_ZH = {"SPY": "ES 代理(标普500)", "QQQ": "NQ 代理(纳指100)"}
+LOOKBACK_ZH = {"1m": "1个月", "3m": "3个月", "6m": "6个月", "12m": "12个月"}
+SCENARIO_ZH = {"flat": "横盘", "up_2.5%": "涨2.5%", "down_2.5%": "跌2.5%",
+               "down_5%": "跌5%", "down_7.5%": "跌7.5%"}
+
+HORIZONS = {"3d": 3, "1w": 5}       # trading days for the trigger forecast
+HORIZON_ZH = {"3d": "3日", "1w": "1周"}
+MC_PATHS = 20000
+MC_SEED = 20260803                  # fixed: same input must give the same report
+BIG_FLOW = 0.25                     # |Δposition| that counts as a large flow
+ALERT_P = 0.20                      # min trigger probability to surface a level
+ALERT_IMPACT = 0.10                 # min |position impact| to surface a level
+
+MARKET_TZ = "America/New_York"      # data is US close-to-close
+MARKET_CLOSE_H = 16
+SETTLE_BUFFER_MIN = 15              # let the closing print settle before trusting it
+
 ROOT = Path(__file__).resolve().parent
 REPORTS = ROOT / "reports"
+
+
+def force_utf8_io() -> None:
+    """Make stdout and stderr UTF-8 safe for the ∞ / → / CJK in the reports.
+
+    Windows consoles default to cp1252 and raise UnicodeEncodeError. No-op on
+    macOS/Linux, which are already UTF-8. Guarded because these are not always
+    real TextIOWrapper objects (pytest capture, some redirect wrappers). stderr
+    matters too: the partial-bar warning is written there.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, OSError):
+            pass
+
+
+def drop_partial_bar(close: pd.Series) -> pd.Series:
+    """Drop today's bar if the US session has not settled yet.
+
+    Yahoo's daily endpoint serves an in-progress bar while the market is open,
+    so an intraday run would treat a live quote as a close: signals, flip levels
+    and the whole forecast would be built on a price that is still moving. The
+    model is close-to-close only, so the partial bar is dropped and the report
+    is stamped with the last completed session.
+    """
+    now_et = pd.Timestamp.now(tz=MARKET_TZ)
+    settled = (now_et.hour > MARKET_CLOSE_H
+               or (now_et.hour == MARKET_CLOSE_H
+                   and now_et.minute >= SETTLE_BUFFER_MIN))
+    if close.index[-1].date() == now_et.date() and not settled:
+        print(f"[warn] {close.name}: dropping in-progress bar for "
+              f"{close.index[-1].date()} — US session still open "
+              f"({now_et:%H:%M} ET)", file=sys.stderr)
+        return close.iloc[:-1]
+    return close
+
+
+def session_age(close: pd.Series) -> int:
+    """US trading days between the last bar and now — 0 on a normal run."""
+    last = pd.Timestamp(close.index[-1].date())
+    now_et = pd.Timestamp.now(tz=MARKET_TZ).tz_localize(None).normalize()
+    return max(0, len(pd.bdate_range(last, now_et)) - 1)
 
 
 def fetch_closes(ticker: str) -> pd.Series:
@@ -48,7 +109,7 @@ def fetch_closes(ticker: str) -> pd.Series:
         close = close.iloc[:, 0]
     close = close.dropna()
     close.name = ticker
-    return close
+    return drop_partial_bar(close)
 
 
 def ewma_vol(returns: pd.Series, lam: float = EWMA_LAMBDA) -> pd.Series:
@@ -96,7 +157,9 @@ def flip_levels(close: pd.Series) -> dict:
     levels = {}
     for name, lb in LOOKBACKS.items():
         threshold = float(close.iloc[-1 - lb])
-        drift = close.iloc[-1 - lb: -1 - lb + SCENARIO_DAYS]
+        # day d ahead compares against close[-1-lb+d], so the next 5 sessions
+        # are d = 1..SCENARIO_DAYS — today's own threshold is not part of it
+        drift = close.iloc[-lb: -lb + SCENARIO_DAYS]
         levels[name] = {
             "level": threshold,
             "distance_pct": (spot / threshold - 1.0) * 100,
@@ -152,6 +215,85 @@ def tape_scenarios(close: pd.Series) -> dict:
     return out
 
 
+def _simulate_closes(spot: float, vol_ann: float, days: int,
+                     rng: np.random.Generator) -> np.ndarray:
+    """Driftless GBM daily closes, shape (MC_PATHS, days).
+
+    Driftless on purpose: this forecasts mechanical trigger risk, not a view.
+    Vol is today's EWMA held flat for the horizon; realized vol clustering makes
+    that conservative on the downside, which is the side we are warning about.
+    """
+    sig_d = vol_ann / np.sqrt(252)
+    shocks = rng.normal(-0.5 * sig_d ** 2, sig_d, size=(MC_PATHS, days))
+    return spot * np.exp(np.cumsum(shocks, axis=1))
+
+
+def flow_forecast(close: pd.Series, pos: pd.DataFrame) -> dict:
+    """Probability each flip level triggers within 3d/1w, and the flow it fires.
+
+    The threshold path is deterministic — signal L on day d ahead compares the
+    (unknown) close with the (known) close[-1-L+d] — so we only simulate price
+    and read the crossings off exactly, moving barrier and all. Position is
+    rebuilt along each path including the EWMA vol update, so the vol-target
+    feedback (selloff -> vol up -> leverage down -> more selling) is captured.
+    """
+    spot = float(close.iloc[-1])
+    vol_ann = float(pos["vol"].iloc[-1])
+    p0 = float(pos["position"].iloc[-1])
+    max_h = max(HORIZONS.values())
+    paths = _simulate_closes(spot, vol_ann, max_h,
+                             np.random.default_rng(MC_SEED))
+
+    thresh = {n: np.array([float(close.iloc[-1 - lb + d])
+                           for d in range(1, max_h + 1)])
+              for n, lb in LOOKBACKS.items()}
+    today_sign = {n: float(pos[f"sig_{n}"].iloc[-1]) for n in LOOKBACKS}
+
+    # EWMA variance forward along each path (matches ewm(alpha=1-lam))
+    var = np.full(MC_PATHS, vol_ann ** 2 / 252)
+    prev = np.full(MC_PATHS, spot)
+    vol_path = np.empty((MC_PATHS, max_h))
+    for d in range(max_h):
+        r = paths[:, d] / prev - 1.0
+        var = EWMA_LAMBDA * var + (1 - EWMA_LAMBDA) * r ** 2
+        vol_path[:, d] = np.sqrt(var * 252)
+        prev = paths[:, d]
+    lev = np.clip(TARGET_VOL / vol_path, None, MAX_LEV)
+
+    sig = {n: np.sign(paths / thresh[n] - 1.0) for n in LOOKBACKS}
+    comp = np.mean([sig[n] for n in LOOKBACKS], axis=0)
+    position = np.clip(comp * lev, -1.0, 1.0)
+
+    out = {}
+    for hname, h in HORIZONS.items():
+        delta = position[:, h - 1] - p0
+        levels = {}
+        for n in LOOKBACKS:
+            fired = (sig[n][:, :h] != today_sign[n]).any(axis=1)
+            p_trig = float(fired.mean())
+            levels[n] = {
+                "direction": "break_down" if today_sign[n] > 0 else "break_up",
+                "level_now": float(close.iloc[-1 - LOOKBACKS[n]]),
+                "level_at_horizon": float(thresh[n][h - 1]),
+                "distance_pct": (spot / float(close.iloc[-1 - LOOKBACKS[n]])
+                                 - 1.0) * 100,
+                "p_trigger": p_trig,
+                # mean position change conditional on this level actually firing
+                "impact_if_triggered": (float(delta[fired].mean())
+                                        if fired.any() else 0.0),
+            }
+        out[hname] = {
+            "days": h,
+            "levels": levels,
+            "expected_delta": float(delta.mean()),
+            "p_big_sell": float((delta <= -BIG_FLOW).mean()),
+            "p_big_buy": float((delta >= BIG_FLOW).mean()),
+            "delta_q05": float(np.percentile(delta, 5)),
+            "delta_q95": float(np.percentile(delta, 95)),
+        }
+    return out
+
+
 def analyze(ticker: str) -> dict:
     close = fetch_closes(ticker)
     pos = build_positions(close)
@@ -170,11 +312,92 @@ def analyze(ticker: str) -> dict:
         "flip_levels": flip_levels(close),
         "ladder": composite_ladder(close, pos),
         "scenarios": tape_scenarios(close),
+        "forecast": flow_forecast(close, pos),
+        "sessions_stale": session_age(close),
     }
 
 
+def render_summary_en(results: list[dict]) -> list[str]:
+    lines = ["## Trigger watch — next 3d / 1w", "",
+             "| ticker | 3d E[Δpos] | 1w E[Δpos] | P(big sell, 1w) | "
+             "P(big buy, 1w) | 1w Δpos 5–95% |",
+             "|---|---|---|---|---|---|"]
+    for r in results:
+        f3, f5 = r["forecast"]["3d"], r["forecast"]["1w"]
+        lines.append(
+            f"| {r['ticker']} | {f3['expected_delta']:+.2f} | "
+            f"{f5['expected_delta']:+.2f} | {f5['p_big_sell']:.0%} | "
+            f"{f5['p_big_buy']:.0%} | {f5['delta_q05']:+.2f} ~ "
+            f"{f5['delta_q95']:+.2f} |")
+    rows = alert_rows(results, "1w")
+    lines += ["", "**Levels to watch** (ranked by P(trigger) × |impact|):", ""]
+    if not rows:
+        lines.append(f"- None: every flip level is either <{ALERT_P:.0%} likely "
+                     f"to trigger this week or moves position by "
+                     f"<{ALERT_IMPACT:.2f}.")
+    for row in rows:
+        r = next(x for x in results if x["ticker"] == row["ticker"])
+        p3 = r["forecast"]["3d"]["levels"][row["lookback"]]["p_trigger"]
+        verb = "break down" if row["direction"] == "break_down" else "break up"
+        flow = "selling" if row["impact_if_triggered"] < 0 else "buying"
+        lines.append(
+            f"- **{row['ticker']} {row['level_now']:.2f} ({row['lookback']} "
+            f"momentum, {verb})** — {row['distance_pct']:+.1f}% from spot; "
+            f"P(trigger) **{p3:.0%}** in 3d, **{row['p_trigger']:.0%}** in 1w. "
+            f"Mean position impact **{row['impact_if_triggered']:+.2f}** "
+            f"({flow}). Threshold rolls to {row['level_at_horizon']:.2f} "
+            "in a week.")
+    lines += [
+        "",
+        f"Method: {MC_PATHS:,} driftless GBM paths at today's EWMA vol; the "
+        "threshold path is known history, so crossings are read off exactly. "
+        f"\"Big\" = |Δposition| ≥ {BIG_FLOW}. Δposition is a **model position "
+        "change (±1 = max), NOT a dollar amount** — flow magnitudes are not "
+        "modeled.",
+        "",
+    ]
+    return lines
+
+
+def render_forecast_en(r: dict) -> list[str]:
+    lines = ["", "Trigger probabilities:", "",
+             "| level | direction | dist | P(3d) | P(1w) | impact if hit |",
+             "|---|---|---|---|---|---|"]
+    for n in LOOKBACKS:
+        l3 = r["forecast"]["3d"]["levels"][n]
+        l5 = r["forecast"]["1w"]["levels"][n]
+        verb = "break down" if l5["direction"] == "break_down" else "break up"
+        lines.append(
+            f"| {n} momentum {l5['level_now']:.2f} | {verb} | "
+            f"{l5['distance_pct']:+.1f}% | {l3['p_trigger']:.0%} | "
+            f"{l5['p_trigger']:.0%} | {l5['impact_if_triggered']:+.2f} |")
+    return lines
+
+
+LEGEND_EN = [
+    "> **Units** — three different scales in this report, do not mix them up:",
+    "> - **position / Δposition**: model scale, `±1` = max. `+0.63` is 63% of a "
+    "max long — **not 0.63%, not a dollar amount**.",
+    "> - **dist / drift %**: percent of the current price. `0.2%` is ~1.5 points "
+    "on 747. Flip levels are ±1.5% **zones** (rule of thumb, not computed).",
+    "> - **percentile**: rank of today's position within the last 2520 sessions "
+    "— how much room is left to add or cut. The model is structurally long "
+    "(~77% of days positive), so **a positive position at a low percentile is "
+    "normal**.",
+    "",
+]
+
+
 def render_md(results: list[dict]) -> str:
-    lines = [f"# CTA replication report — {results[0]['as_of']}", ""]
+    lines = [f"# CTA replication report — {results[0]['as_of']} "
+             "(US close, source: Yahoo Finance)", ""]
+    stale = max(r["sessions_stale"] for r in results)
+    if stale > 0:
+        lines += [f"> ⚠️ **Data is {stale} US session(s) stale** — last close "
+                  f"{results[0]['as_of']}. US holiday, or the feed is behind.",
+                  ""]
+    lines += LEGEND_EN
+    lines += render_summary_en(results)
     for r in results:
         pct = r["position_percentile_10y"]
         lines += [
@@ -209,6 +432,7 @@ def render_md(results: list[dict]) -> str:
             lines.append(
                 f"- {name}: end {sc['end_price']:.2f} → position "
                 f"{sc['position_after']:+.2f} (Δ {sc['delta']:+.2f})")
+        lines += render_forecast_en(r)
         lines.append("")
     lines += [
         "---",
@@ -220,13 +444,248 @@ def render_md(results: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def position_desc_zh(p: float) -> str:
+    if p >= 0.99:
+        return "满仓多(顶格)"
+    if p >= 0.6:
+        return "重仓多"
+    if p >= 0.2:
+        return "中等偏多"
+    if p > -0.2:
+        return "接近中性"
+    if p > -0.6:
+        return "中等偏空"
+    if p > -0.99:
+        return "重仓空"
+    return "满仓空(顶格)"
+
+
+def percentile_desc_zh(pct: float) -> str:
+    """分位的定性描述。
+
+    和 position_desc_zh 是两个维度:后者说绝对方向和大小,这里说相对自己的
+    历史算高算低。模型长期偏多(近十年约 77% 的交易日仓位为正,中位数 +0.7~1.0),
+    所以「仓位为正」和「分位高」完全不是一回事——+0.29 是净多头,却只排 28 分位。
+    """
+    if pct != pct:  # NaN: 历史不足一年
+        return "历史样本不足"
+    if pct >= 90:
+        return "相对历史极高"
+    if pct >= 70:
+        return "相对历史偏高"
+    if pct > 30:
+        return "相对历史居中"
+    if pct > 10:
+        return "相对历史偏低"
+    return "相对历史极低"
+
+
+def interpret_zh(r: dict) -> list[str]:
+    """把当天数字翻译成人话 + 自动核对 README 里的交易规则。"""
+    out = []
+    p, pct = r["position"], r["position_percentile_10y"]
+    out.append(f"当前仓位 {p:+.2f}({position_desc_zh(p)},{percentile_desc_zh(pct)}),"
+               f"处于 10 年第 {pct:.0f} 分位。")
+    shorts = [n for n in LOOKBACKS if r["signals"][n] < 0]
+    if shorts:
+        names = "、".join(LOOKBACK_ZH[n] for n in shorts)
+        levels = "、".join(f"{r['flip_levels'][n]['level']:.2f}" for n in shorts)
+        out.append(f"已翻空的信号:{names}(翻转位 {levels},在现价上方,收复才转多)。")
+    below = {n: fl for n, fl in r["flip_levels"].items() if fl["distance_pct"] > 0}
+    if below:
+        n, fl = min(below.items(), key=lambda kv: kv[1]["distance_pct"])
+        out.append(
+            f"下一道减仓触发位:{LOOKBACK_ZH[n]}动量 {fl['level']:.2f}"
+            f"(现价下方 {fl['distance_pct']:.1f}%;按 ±1.5% 区域理解,"
+            f"未来一周该阈值漂移到 {fl['drift_next5d_min']:.2f}–{fl['drift_next5d_max']:.2f})。")
+    flat = r["scenarios"]["flat"]
+    if flat["delta"] <= -0.10:
+        out.append(
+            f"注意:即使未来一周横盘,阈值向前滚动也会让仓位降到 "
+            f"{flat['position_after']:+.2f}(Δ{flat['delta']:+.2f})——基期价格正在快速抬高。")
+    f5 = r["forecast"]["1w"]
+    if f5["p_big_sell"] >= 0.33:
+        out.append(
+            f"⚠️ 一周内出现大幅减仓(Δ ≤ -{BIG_FLOW})的概率 {f5['p_big_sell']:.0%},"
+            f"期望 Δ {f5['expected_delta']:+.2f},5% 尾部到 {f5['delta_q05']:+.2f}"
+            "——机械卖压是本周主要风险。")
+    elif f5["p_big_buy"] >= 0.33:
+        out.append(
+            f"一周内出现大幅加仓(Δ ≥ +{BIG_FLOW})的概率 {f5['p_big_buy']:.0%},"
+            f"期望 Δ {f5['expected_delta']:+.2f},95% 尾部到 {f5['delta_q95']:+.2f}"
+            "——追多买盘是本周主要方向。")
+    d3 = r["flip_levels"]["3m"]["distance_pct"]
+    if pct > 90 and 0 <= d3 < 3:
+        out.append("⚠️ 规则1触发:仓位>90分位且距3个月翻转位<3%——"
+                   "不开新裸卖put,只做spread或减半。")
+    if pct < 20:
+        out.append("规则2观察:仓位已在低分位——若EWMA波动率从峰值回落,"
+                   "进入4–8周卖put/买LEAP窗口。")
+    if pct > 95:
+        out.append("规则3检查:仓位>95分位——若VIX<15,"
+                   "买60–90天指数put spread(VIX需人工确认)。")
+    return out
+
+
+def alert_rows(results: list[dict], horizon: str) -> list[dict]:
+    """Levels worth watching, ranked by expected flow = P(trigger) × |impact|."""
+    rows = []
+    for r in results:
+        for n, lv in r["forecast"][horizon]["levels"].items():
+            if lv["p_trigger"] < ALERT_P:
+                continue
+            if abs(lv["impact_if_triggered"]) < ALERT_IMPACT:
+                continue
+            rows.append({"ticker": r["ticker"], "lookback": n, **lv,
+                         "urgency": lv["p_trigger"]
+                         * abs(lv["impact_if_triggered"])})
+    return sorted(rows, key=lambda x: -x["urgency"])
+
+
+def render_summary_zh(results: list[dict]) -> list[str]:
+    lines = ["## 本周关注 — 触发预警", ""]
+    lines += [
+        "| 标的 | 3日 E[Δ仓位] | 1周 E[Δ仓位] | 1周大幅减仓概率 | 1周大幅加仓概率 |"
+        " 1周仓位区间(5–95%) |",
+        "|---|---|---|---|---|---|",
+    ]
+    for r in results:
+        f3, f5 = r["forecast"]["3d"], r["forecast"]["1w"]
+        lines.append(
+            f"| {r['ticker']} | {f3['expected_delta']:+.2f} | "
+            f"{f5['expected_delta']:+.2f} | {f5['p_big_sell']:.0%} | "
+            f"{f5['p_big_buy']:.0%} | {f5['delta_q05']:+.2f} ~ "
+            f"{f5['delta_q95']:+.2f} |")
+    rows = alert_rows(results, "1w")
+    lines += ["", "**优先盯的价位**(按 触发概率 × 冲击 排序):", ""]
+    if not rows:
+        lines.append(f"- 无。所有翻转位在一周内触发概率均 <{ALERT_P:.0%},"
+                     f"或触发后仓位冲击 <{ALERT_IMPACT:.2f}——本周无迫近的机械流量。")
+    for row in rows:
+        r = next(x for x in results if x["ticker"] == row["ticker"])
+        p3 = r["forecast"]["3d"]["levels"][row["lookback"]]["p_trigger"]
+        verb = "跌破" if row["direction"] == "break_down" else "突破"
+        flow = "卖出" if row["impact_if_triggered"] < 0 else "买入"
+        lines.append(
+            f"- **{row['ticker']} {row['level_now']:.2f}"
+            f"({LOOKBACK_ZH[row['lookback']]}动量,{verb})** — "
+            f"距现价 {row['distance_pct']:+.1f}%;"
+            f"3日触发概率 **{p3:.0%}**,1周 **{row['p_trigger']:.0%}**。"
+            f"触发后平均仓位冲击 **{row['impact_if_triggered']:+.2f}**"
+            f"({flow})。一周后该阈值滚动到 {row['level_at_horizon']:.2f}。")
+    lines += [
+        "",
+        f"口径:2 万条无漂移 GBM 路径,波动率取当前 EWMA 值;阈值路径是已知的历史"
+        f"收盘价,逐日精确判定穿越。「大幅」= |Δ仓位| ≥ {BIG_FLOW}。"
+        "Δ仓位是**模型仓位变化(满格 ±1),不是美元规模**——"
+        "本模型不估算流量金额。",
+        "",
+    ]
+    return lines
+
+
+def render_forecast_zh(r: dict) -> list[str]:
+    lines = ["", "触发概率明细:", "",
+             "| 翻转位 | 方向 | 距现价 | 3日概率 | 1周概率 | 触发后仓位冲击 |",
+             "|---|---|---|---|---|---|"]
+    for n in LOOKBACKS:
+        l3 = r["forecast"]["3d"]["levels"][n]
+        l5 = r["forecast"]["1w"]["levels"][n]
+        verb = "跌破" if l5["direction"] == "break_down" else "突破"
+        lines.append(
+            f"| {LOOKBACK_ZH[n]}动量 {l5['level_now']:.2f} | {verb} | "
+            f"{l5['distance_pct']:+.1f}% | {l3['p_trigger']:.0%} | "
+            f"{l5['p_trigger']:.0%} | {l5['impact_if_triggered']:+.2f} |")
+    return lines
+
+
+LEGEND_ZH = [
+    "> **口径速查**——报告里混着三种量纲,别读串:",
+    "> - **仓位 / Δ仓位**:模型刻度,`±1` = 满仓。`+0.63` 是六成三个满仓,"
+    "**不是 0.63%,也不是美元金额**。",
+    f"> - **距现价 / 漂移 %**:相对当前价格的涨跌幅。`0.2%` 在 747 上约 1.5 点。"
+    f"翻转位按 ±1.5% 的**区域**用(经验值,非计算所得)。",
+    "> - **分位**:该仓位在近 10 年 2520 个交易日中的排名,衡量"
+    "「还剩多少加减仓空间」。模型长期偏多(约 77% 的日子仓位为正),"
+    "所以**正仓位配低分位很正常**。",
+    "",
+]
+
+
+def staleness_zh(results: list[dict]) -> list[str]:
+    stale = max(r["sessions_stale"] for r in results)
+    if stale <= 0:
+        return []
+    return [f"> ⚠️ **数据滞后 {stale} 个美股交易日**——最后收盘 "
+            f"{results[0]['as_of']},可能是美股假日,或数据源未更新。", ""]
+
+
+def render_md_zh(results: list[dict]) -> str:
+    lines = [f"# CTA 复制报告 — {results[0]['as_of']}"
+             f"(美股收盘,数据源 Yahoo Finance)", ""]
+    lines += staleness_zh(results)
+    lines += LEGEND_ZH
+    lines += render_summary_zh(results)
+    for r in results:
+        lines += [
+            f"## {r['ticker']} — {TICKERS_ZH[r['ticker']]}",
+            "",
+            f"- 现价:**{r['spot']:.2f}**  |  年化波动率(EWMA):"
+            f"**{r['vol_annualized_pct']:.1f}%**  |  杠杆:"
+            f"{r['leverage']:.2f}x(上限 {MAX_LEV}x)",
+            f"- 信号(1/3/6/12月):"
+            + " / ".join("+" if r["signals"][n] > 0 else "−" for n in LOOKBACKS),
+            f"- **仓位:{r['position']:+.2f}**(满格=±1)  |  10年分位:"
+            f"**{r['position_percentile_10y']:.0f}**",
+            "",
+            "| 翻转位 | 价格 | 距现价 | 未来5日漂移区间 |",
+            "|---|---|---|---|",
+        ]
+        for name, fl in r["flip_levels"].items():
+            lines.append(
+                f"| {LOOKBACK_ZH[name]}动量 | {fl['level']:.2f} | "
+                f"{fl['distance_pct']:+.1f}% | "
+                f"{fl['drift_next5d_min']:.2f}–{fl['drift_next5d_max']:.2f} |")
+        lines += ["", "仓位阶梯(每破一档的目标仓位,波动率按当前值固定):", ""]
+        for rung in r["ladder"]:
+            top = f"{rung['zone_top']:.2f}" if rung["zone_top"] else "∞"
+            bottom = f"{rung['zone_bottom']:.2f}" if rung["zone_bottom"] else "…"
+            marker = "  ← 现价在此区间" if rung["spot_here"] else ""
+            lines.append(
+                f"- {top} → {bottom}:仓位 {rung['position']:+.2f}"
+                f"({rung['signals_short']}/4 信号翻空){marker}")
+        lines += ["", "未来5日情景推演:", ""]
+        for name, sc in r["scenarios"].items():
+            lines.append(
+                f"- {SCENARIO_ZH[name]}:收于 {sc['end_price']:.2f} → 仓位 "
+                f"{sc['position_after']:+.2f}(Δ{sc['delta']:+.2f})")
+        lines += render_forecast_zh(r)
+        lines += ["", "### 自动解读", ""]
+        lines += [f"- {s}" for s in interpret_zh(r)]
+        lines.append("")
+    lines += [
+        "---",
+        "模型:21/63/126/252日 sign 动量等权;EWMA(0.94) 波动率;"
+        f"{TARGET_VOL:.0%} 目标波动率,{MAX_LEV}x 杠杆上限,仓位截断 ±1。"
+        "翻转位是 ±1.5% 的区域不是精确线;不估算美元流量规模。",
+    ]
+    return "\n".join(lines)
+
+
 def main() -> None:
+    ap = argparse.ArgumentParser(description="CTA replication daily report")
+    ap.add_argument("--lang", choices=["zh", "en"], default="zh",
+                    help="report language (default zh)")
+    args = ap.parse_args()
+    force_utf8_io()
     REPORTS.mkdir(exist_ok=True)
     results = [analyze(t) for t in TICKERS]
-    md = render_md(results)
+    md = render_md_zh(results) if args.lang == "zh" else render_md(results)
     today = results[0]["as_of"]
-    (REPORTS / f"{today}.md").write_text(md)
-    (REPORTS / "latest.json").write_text(json.dumps(results, indent=2))
+    (REPORTS / f"{today}.md").write_text(md, encoding="utf-8")
+    (REPORTS / "latest.json").write_text(
+        json.dumps(results, indent=2), encoding="utf-8"
+    )
     print(md)
 
 
