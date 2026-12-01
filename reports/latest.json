@@ -2,116 +2,116 @@
   {
     "ticker": "SPY",
     "label": "ES proxy (S&P 500)",
-    "as_of": "2026-07-31",
-    "spot": 747.030029296875,
+    "as_of": "2026-11-30",
+    "spot": 732.9199829101562,
     "signals": {
-      "1m": 1.0,
-      "3m": 1.0,
-      "6m": 1.0,
+      "1m": -1.0,
+      "3m": -1.0,
+      "6m": -1.0,
       "12m": 1.0
     },
-    "composite": 1.0,
-    "vol_annualized_pct": 13.910721423455715,
-    "leverage": 1.0783049666070939,
-    "position": 1.0,
-    "position_percentile_10y": 75.15873015873015,
+    "composite": -0.5,
+    "vol_annualized_pct": 27.49337951378301,
+    "leverage": 0.5455858925047822,
+    "position": -0.2727929462523911,
+    "position_percentile_10y": 9.305555555555555,
     "flip_levels": {
       "1m": {
-        "level": 745.760009765625,
-        "distance_pct": 0.1702986905464554,
-        "drift_next5d_min": 744.780029296875,
-        "drift_next5d_max": 751.7100219726562,
-        "side": "long"
+        "level": 769.3599853515625,
+        "distance_pct": -4.736404691589835,
+        "drift_next5d_min": 733.0,
+        "drift_next5d_max": 766.8099975585938,
+        "side": "short"
       },
       "3m": {
-        "level": 716.8132934570312,
-        "distance_pct": 4.215426264503996,
-        "drift_next5d_min": 716.1649780273438,
-        "drift_next5d_max": 731.9443359375,
-        "side": "long"
+        "level": 765.1499633789062,
+        "distance_pct": -4.2122436138429915,
+        "drift_next5d_min": 759.89306640625,
+        "drift_next5d_max": 771.2548217773438,
+        "side": "short"
       },
       "6m": {
-        "level": 690.3711547851562,
-        "distance_pct": 8.207016489463692,
-        "drift_next5d_min": 674.0379638671875,
-        "drift_next5d_max": 691.73388671875,
-        "side": "long"
+        "level": 754.7166748046875,
+        "distance_pct": -2.888062848243278,
+        "drift_next5d_min": 733.83251953125,
+        "drift_next5d_max": 755.7415771484375,
+        "side": "short"
       },
       "12m": {
-        "level": 627.507080078125,
-        "distance_pct": 19.047267037029968,
-        "drift_next5d_min": 614.9066162109375,
-        "drift_next5d_max": 625.8455200195312,
+        "level": 672.4254760742188,
+        "distance_pct": 8.996462654734461,
+        "drift_next5d_min": 673.0090942382812,
+        "drift_next5d_max": 677.0851440429688,
         "side": "long"
       }
     },
     "ladder": [
       {
         "zone_top": null,
-        "zone_bottom": 745.760009765625,
+        "zone_bottom": 769.3599853515625,
         "signals_short": 0,
         "composite": 1.0,
-        "position": 1.0,
-        "spot_here": true
-      },
-      {
-        "zone_top": 745.760009765625,
-        "zone_bottom": 716.8132934570312,
-        "signals_short": 1,
-        "composite": 0.5,
-        "position": 0.5391524833035469,
+        "position": 0.5455858925047822,
         "spot_here": false
       },
       {
-        "zone_top": 716.8132934570312,
-        "zone_bottom": 690.3711547851562,
+        "zone_top": 769.3599853515625,
+        "zone_bottom": 765.1499633789062,
+        "signals_short": 1,
+        "composite": 0.5,
+        "position": 0.2727929462523911,
+        "spot_here": false
+      },
+      {
+        "zone_top": 765.1499633789062,
+        "zone_bottom": 754.7166748046875,
         "signals_short": 2,
         "composite": 0.0,
         "position": 0.0,
         "spot_here": false
       },
       {
-        "zone_top": 690.3711547851562,
-        "zone_bottom": 627.507080078125,
+        "zone_top": 754.7166748046875,
+        "zone_bottom": 672.4254760742188,
         "signals_short": 3,
         "composite": -0.5,
-        "position": -0.5391524833035469,
-        "spot_here": false
+        "position": -0.2727929462523911,
+        "spot_here": true
       },
       {
-        "zone_top": 627.507080078125,
+        "zone_top": 672.4254760742188,
         "zone_bottom": null,
         "signals_short": 4,
         "composite": -1.0,
-        "position": -1.0,
+        "position": -0.5455858925047822,
         "spot_here": false
       }
     ],
     "scenarios": {
       "flat": {
-        "position_after": 0.6293496222866316,
-        "delta": -0.3706503777133684,
-        "end_price": 747.030029296875
+        "position_after": -0.31842965209851665,
+        "delta": -0.04563670584612556,
+        "end_price": 732.9199829101562
       },
       "up_2.5%": {
-        "position_after": 1.0,
-        "delta": 0.0,
-        "end_price": 765.7057800292968
+        "position_after": 0.313820233273743,
+        "delta": 0.586613179526134,
+        "end_price": 751.2429824829101
       },
       "down_2.5%": {
-        "position_after": 0.0,
-        "delta": -1.0,
-        "end_price": 728.3542785644531
+        "position_after": -0.3136247186856044,
+        "delta": -0.04083177243321329,
+        "end_price": 714.5969833374023
       },
       "down_5%": {
-        "position_after": 0.0,
-        "delta": -1.0,
-        "end_price": 709.6785278320312
+        "position_after": -0.30005071347467194,
+        "delta": -0.02725776722228085,
+        "end_price": 696.2739837646484
       },
       "down_7.5%": {
-        "position_after": 0.0,
-        "delta": -1.0,
-        "end_price": 691.0027770996094
+        "position_after": -0.2802987834548047,
+        "delta": -0.007505837202413601,
+        "end_price": 677.9509841918946
       }
     },
     "forecast": {
@@ -119,202 +119,214 @@
         "days": 3,
         "levels": {
           "1m": {
-            "direction": "break_down",
-            "level_now": 745.760009765625,
-            "level_at_horizon": 747.7100219726562,
-            "distance_pct": 0.1702986905464554,
-            "p_trigger": 0.73065,
-            "impact_if_triggered": -0.33433527101990823
+            "direction": "break_up",
+            "level_now": 769.3599853515625,
+            "level_at_horizon": 754.3499755859375,
+            "distance_pct": -4.736404691589835,
+            "p_trigger": 0.2233,
+            "impact_if_triggered": 0.462652860104317
           },
           "3m": {
-            "direction": "break_down",
-            "level_now": 716.8132934570312,
-            "level_at_horizon": 721.9102172851562,
-            "distance_pct": 4.215426264503996,
-            "p_trigger": 0.0111,
-            "impact_if_triggered": -0.9962984559911177
+            "direction": "break_up",
+            "level_now": 765.1499633789062,
+            "level_at_horizon": 771.2548217773438,
+            "distance_pct": -4.2122436138429915,
+            "p_trigger": 0.07855,
+            "impact_if_triggered": 0.6035543994705472
           },
           "6m": {
-            "direction": "break_down",
-            "level_now": 690.3711547851562,
-            "level_at_horizon": 685.885009765625,
-            "distance_pct": 8.207016489463692,
-            "p_trigger": 0.0,
-            "impact_if_triggered": 0.0
+            "direction": "break_up",
+            "level_now": 754.7166748046875,
+            "level_at_horizon": 753.2740478515625,
+            "distance_pct": -2.888062848243278,
+            "p_trigger": 0.2433,
+            "impact_if_triggered": 0.4343376717372357
           },
           "12m": {
             "direction": "break_down",
-            "level_now": 627.507080078125,
-            "level_at_horizon": 624.2530517578125,
-            "distance_pct": 19.047267037029968,
-            "p_trigger": 0.0,
-            "impact_if_triggered": 0.0
+            "level_now": 672.4254760742188,
+            "level_at_horizon": 674.2556762695312,
+            "distance_pct": 8.996462654734461,
+            "p_trigger": 0.00245,
+            "impact_if_triggered": -0.17956778130190199
           }
         },
-        "expected_delta": -0.24592107096629293,
-        "p_big_sell": 0.5218,
-        "p_big_buy": 0.0,
-        "delta_q05": -0.5041969141893018,
-        "delta_q95": 0.0
+        "expected_delta": 0.10122810404664698,
+        "p_big_sell": 0.0,
+        "p_big_buy": 0.1813,
+        "delta_q05": -0.023204905041095906,
+        "delta_q95": 0.5586522402043204
       },
       "1w": {
         "days": 5,
         "levels": {
           "1m": {
-            "direction": "break_down",
-            "level_now": 745.760009765625,
-            "level_at_horizon": 751.7100219726562,
-            "distance_pct": 0.1702986905464554,
-            "p_trigger": 0.80185,
-            "impact_if_triggered": -0.4288513455782333
+            "direction": "break_up",
+            "level_now": 769.3599853515625,
+            "level_at_horizon": 733.0,
+            "distance_pct": -4.736404691589835,
+            "p_trigger": 0.5207,
+            "impact_if_triggered": 0.5744109126793369
           },
           "3m": {
-            "direction": "break_down",
-            "level_now": 716.8132934570312,
-            "level_at_horizon": 729.7001342773438,
-            "distance_pct": 4.215426264503996,
-            "p_trigger": 0.15715,
-            "impact_if_triggered": -0.8653504060092576
+            "direction": "break_up",
+            "level_now": 765.1499633789062,
+            "level_at_horizon": 764.0626831054688,
+            "distance_pct": -4.2122436138429915,
+            "p_trigger": 0.17755,
+            "impact_if_triggered": 0.7246134150307565
           },
           "6m": {
-            "direction": "break_down",
-            "level_now": 690.3711547851562,
-            "level_at_horizon": 674.0379638671875,
-            "distance_pct": 8.207016489463692,
-            "p_trigger": 0.0,
-            "impact_if_triggered": 0.0
+            "direction": "break_up",
+            "level_now": 754.7166748046875,
+            "level_at_horizon": 735.4940795898438,
+            "distance_pct": -2.888062848243278,
+            "p_trigger": 0.56055,
+            "impact_if_triggered": 0.5245850999638367
           },
           "12m": {
             "direction": "break_down",
-            "level_now": 627.507080078125,
-            "level_at_horizon": 625.8455200195312,
-            "distance_pct": 19.047267037029968,
-            "p_trigger": 0.0,
-            "impact_if_triggered": 0.0
+            "level_now": 672.4254760742188,
+            "level_at_horizon": 677.0851440429688,
+            "distance_pct": 8.996462654734461,
+            "p_trigger": 0.02255,
+            "impact_if_triggered": -0.1830290387216862
           }
         },
-        "expected_delta": -0.34567400983745183,
-        "p_big_sell": 0.6222,
-        "p_big_buy": 0.0,
-        "delta_q05": -1.0,
-        "delta_q95": 0.0
+        "expected_delta": 0.2923183508130669,
+        "p_big_sell": 0.00315,
+        "p_big_buy": 0.4977,
+        "delta_q05": -0.03187746058567373,
+        "delta_q95": 0.8155242552327707
       }
     },
-    "sessions_stale": 0
+    "sessions_stale": 1,
+    "vol_peak_pct": 30.122180719085762,
+    "vol_peak_date": "2026-11-23",
+    "vol_off_peak": 0.0873,
+    "vix": {
+      "as_of": "2026-11-30",
+      "vix": 21.96,
+      "vix3m": 22.63,
+      "ratio": 0.97
+    },
+    "state": "exhausted",
+    "state_reason": "\u4ed3\u4f4d\u7b2c 9 \u5206\u4f4d,\u6ce2\u52a8\u7387 27% \u6bd4 11/23 \u7684\u5cf0\u503c 30% \u56de\u843d 9%,VIX/VIX3M 0.97 \u672a\u5012\u6302",
+    "state_reason_en": "position at percentile 9, vol 27% is 9% off the 11/23 peak of 30%, VIX/VIX3M 0.97 not inverted"
   },
   {
     "ticker": "QQQ",
     "label": "NQ proxy (Nasdaq 100)",
-    "as_of": "2026-07-31",
-    "spot": 687.989990234375,
+    "as_of": "2026-11-30",
+    "spot": 658.1500244140625,
     "signals": {
       "1m": -1.0,
-      "3m": 1.0,
-      "6m": 1.0,
+      "3m": -1.0,
+      "6m": -1.0,
       "12m": 1.0
     },
-    "composite": 0.5,
-    "vol_annualized_pct": 25.750413375663328,
-    "leverage": 0.5825149204857609,
-    "position": 0.29125746024288046,
-    "position_percentile_10y": 27.876984126984127,
+    "composite": -0.5,
+    "vol_annualized_pct": 42.22323727478408,
+    "leverage": 0.3552546173184611,
+    "position": -0.17762730865923054,
+    "position_percentile_10y": 12.003968253968255,
     "flip_levels": {
       "1m": {
-        "level": 725.1699829101562,
-        "distance_pct": -5.127072762523266,
-        "drift_next5d_min": 709.4299926757812,
-        "drift_next5d_max": 723.280029296875,
+        "level": 715.3400268554688,
+        "distance_pct": -7.994799716829104,
+        "drift_next5d_min": 647.0499877929688,
+        "drift_next5d_max": 691.9500122070312,
         "side": "short"
       },
       "3m": {
-        "level": 667.0069580078125,
-        "distance_pct": 3.1458490761826052,
-        "drift_next5d_min": 672.141357421875,
-        "drift_next5d_max": 695.0062255859375,
-        "side": "long"
+        "level": 716.013916015625,
+        "distance_pct": -8.081392038237956,
+        "drift_next5d_min": 706.9033813476562,
+        "drift_next5d_max": 718.2116088867188,
+        "side": "short"
       },
       "6m": {
-        "level": 627.9472045898438,
-        "distance_pct": 9.561756976647317,
-        "drift_next5d_min": 595.6235961914062,
-        "drift_next5d_max": 624.6650390625,
-        "side": "long"
+        "level": 741.1524047851562,
+        "distance_pct": -11.199097491312104,
+        "drift_next5d_min": 703.5529174804688,
+        "drift_next5d_max": 744.5650024414062,
+        "side": "short"
       },
       "12m": {
-        "level": 565.2974853515625,
-        "distance_pct": 21.704059908653072,
-        "drift_next5d_min": 551.2252197265625,
-        "drift_next5d_max": 564.600830078125,
+        "level": 611.3973388671875,
+        "distance_pct": 7.646857873719171,
+        "drift_next5d_min": 614.2837524414062,
+        "drift_next5d_max": 620.6041259765625,
         "side": "long"
       }
     },
     "ladder": [
       {
         "zone_top": null,
-        "zone_bottom": 725.1699829101562,
+        "zone_bottom": 741.1524047851562,
         "signals_short": 0,
         "composite": 1.0,
-        "position": 0.5825149204857609,
+        "position": 0.3552546173184611,
         "spot_here": false
       },
       {
-        "zone_top": 725.1699829101562,
-        "zone_bottom": 667.0069580078125,
+        "zone_top": 741.1524047851562,
+        "zone_bottom": 716.013916015625,
         "signals_short": 1,
         "composite": 0.5,
-        "position": 0.29125746024288046,
-        "spot_here": true
+        "position": 0.17762730865923054,
+        "spot_here": false
       },
       {
-        "zone_top": 667.0069580078125,
-        "zone_bottom": 627.9472045898438,
+        "zone_top": 716.013916015625,
+        "zone_bottom": 715.3400268554688,
         "signals_short": 2,
         "composite": 0.0,
         "position": 0.0,
         "spot_here": false
       },
       {
-        "zone_top": 627.9472045898438,
-        "zone_bottom": 565.2974853515625,
+        "zone_top": 715.3400268554688,
+        "zone_bottom": 611.3973388671875,
         "signals_short": 3,
         "composite": -0.5,
-        "position": -0.29125746024288046,
-        "spot_here": false
+        "position": -0.17762730865923054,
+        "spot_here": true
       },
       {
-        "zone_top": 565.2974853515625,
+        "zone_top": 611.3973388671875,
         "zone_bottom": null,
         "signals_short": 4,
         "composite": -1.0,
-        "position": -0.5825149204857609,
+        "position": -0.3552546173184611,
         "spot_here": false
       }
     ],
     "scenarios": {
       "flat": {
         "position_after": 0.0,
-        "delta": -0.29125746024288046,
-        "end_price": 687.989990234375
+        "delta": 0.17762730865923054,
+        "end_price": 658.1500244140625
       },
       "up_2.5%": {
-        "position_after": 0.3343898890510188,
-        "delta": 0.043132428808138334,
-        "end_price": 705.1897399902343
+        "position_after": 0.0,
+        "delta": 0.17762730865923054,
+        "end_price": 674.603775024414
       },
       "down_2.5%": {
-        "position_after": 0.0,
-        "delta": -0.29125746024288046,
-        "end_price": 670.7902404785156
+        "position_after": -0.20599935592772803,
+        "delta": -0.028372047268497486,
+        "end_price": 641.6962738037109
       },
       "down_5%": {
-        "position_after": 0.0,
-        "delta": -0.29125746024288046,
-        "end_price": 653.5904907226562
+        "position_after": -0.20200695328072815,
+        "delta": -0.02437964462149761,
+        "end_price": 625.2425231933594
       },
       "down_7.5%": {
-        "position_after": 0.0,
-        "delta": -0.29125746024288046,
-        "end_price": 636.3907409667969
+        "position_after": -0.39128318526805106,
+        "delta": -0.21365587660882052,
+        "end_price": 608.7887725830078
       }
     },
     "forecast": {
@@ -323,86 +335,98 @@
         "levels": {
           "1m": {
             "direction": "break_up",
-            "level_now": 725.1699829101562,
-            "level_at_horizon": 709.4299926757812,
-            "distance_pct": -5.127072762523266,
-            "p_trigger": 0.14585,
-            "impact_if_triggered": 0.25417317441599063
+            "level_now": 715.3400268554688,
+            "level_at_horizon": 685.280029296875,
+            "distance_pct": -7.994799716829104,
+            "p_trigger": 0.253,
+            "impact_if_triggered": 0.15535870875270205
           },
           "3m": {
-            "direction": "break_down",
-            "level_now": 667.0069580078125,
-            "level_at_horizon": 680.8617553710938,
-            "distance_pct": 3.1458490761826052,
-            "p_trigger": 0.38665,
-            "impact_if_triggered": -0.2684343850848004
+            "direction": "break_up",
+            "level_now": 716.013916015625,
+            "level_at_horizon": 716.9229125976562,
+            "distance_pct": -8.081392038237956,
+            "p_trigger": 0.04375,
+            "impact_if_triggered": 0.2957875687350006
           },
           "6m": {
-            "direction": "break_down",
-            "level_now": 627.9472045898438,
-            "level_at_horizon": 615.0676879882812,
-            "distance_pct": 9.561756976647317,
-            "p_trigger": 0.0,
-            "impact_if_triggered": 0.0
+            "direction": "break_up",
+            "level_now": 741.1524047851562,
+            "level_at_horizon": 739.0269165039062,
+            "distance_pct": -11.199097491312104,
+            "p_trigger": 0.00505,
+            "impact_if_triggered": 0.46818507727886405
           },
           "12m": {
             "direction": "break_down",
-            "level_now": 565.2974853515625,
-            "level_at_horizon": 561.3961181640625,
-            "distance_pct": 21.704059908653072,
-            "p_trigger": 0.0,
-            "impact_if_triggered": 0.0
+            "level_now": 611.3973388671875,
+            "level_at_horizon": 619.0911254882812,
+            "distance_pct": 7.646857873719171,
+            "p_trigger": 0.10195,
+            "impact_if_triggered": -0.14442972335436888
           }
         },
-        "expected_delta": -0.0621991783990895,
-        "p_big_sell": 0.35495,
-        "p_big_buy": 0.1009,
-        "delta_q05": -0.29125746024288046,
-        "delta_q95": 0.28409161484610634
+        "expected_delta": 0.021097707922895025,
+        "p_big_sell": 0.0,
+        "p_big_buy": 0.0298,
+        "delta_q05": -0.1610267165004682,
+        "delta_q95": 0.17762730865923054
       },
       "1w": {
         "days": 5,
         "levels": {
           "1m": {
             "direction": "break_up",
-            "level_now": 725.1699829101562,
-            "level_at_horizon": 723.280029296875,
-            "distance_pct": -5.127072762523266,
-            "p_trigger": 0.20355,
-            "impact_if_triggered": 0.08226027783449393
+            "level_now": 715.3400268554688,
+            "level_at_horizon": 647.0499877929688,
+            "distance_pct": -7.994799716829104,
+            "p_trigger": 0.61945,
+            "impact_if_triggered": 0.2133646372037247
           },
           "3m": {
-            "direction": "break_down",
-            "level_now": 667.0069580078125,
-            "level_at_horizon": 694.1771240234375,
-            "distance_pct": 3.1458490761826052,
-            "p_trigger": 0.6948,
-            "impact_if_triggered": -0.2504076632091197
+            "direction": "break_up",
+            "level_now": 716.013916015625,
+            "level_at_horizon": 717.6122436523438,
+            "distance_pct": -8.081392038237956,
+            "p_trigger": 0.0988,
+            "impact_if_triggered": 0.4187257279292881
           },
           "6m": {
-            "direction": "break_down",
-            "level_now": 627.9472045898438,
-            "level_at_horizon": 595.6235961914062,
-            "distance_pct": 9.561756976647317,
-            "p_trigger": 0.0,
-            "impact_if_triggered": 0.0
+            "direction": "break_up",
+            "level_now": 741.1524047851562,
+            "level_at_horizon": 714.5393676757812,
+            "distance_pct": -11.199097491312104,
+            "p_trigger": 0.12205,
+            "impact_if_triggered": 0.3832867972918341
           },
           "12m": {
             "direction": "break_down",
-            "level_now": 565.2974853515625,
-            "level_at_horizon": 564.600830078125,
-            "distance_pct": 21.704059908653072,
-            "p_trigger": 0.0,
-            "impact_if_triggered": 0.0
+            "level_now": 611.3973388671875,
+            "level_at_horizon": 620.0267944335938,
+            "distance_pct": 7.646857873719171,
+            "p_trigger": 0.21695,
+            "impact_if_triggered": -0.11836147190357171
           }
         },
-        "expected_delta": -0.1513957016810912,
-        "p_big_sell": 0.598,
-        "p_big_buy": 0.05065,
-        "delta_q05": -0.29125746024288046,
-        "delta_q95": 0.25111121017707416
+        "expected_delta": 0.10361727449915775,
+        "p_big_sell": 0.0,
+        "p_big_buy": 0.0803,
+        "delta_q05": -0.1846397920088254,
+        "delta_q95": 0.49677945919695654
       }
     },
-    "sessions_stale": 0
+    "sessions_stale": 1,
+    "vol_peak_pct": 45.35888054599014,
+    "vol_peak_date": "2026-11-23",
+    "vol_off_peak": 0.0691,
+    "vix": {
+      "as_of": "2026-11-30",
+      "vix": 21.96,
+      "vix3m": 22.63,
+      "ratio": 0.97
+    },
+    "state": "exhausted",
+    "state_reason": "\u4ed3\u4f4d\u7b2c 12 \u5206\u4f4d,\u6ce2\u52a8\u7387 42% \u6bd4 11/23 \u7684\u5cf0\u503c 45% \u56de\u843d 7%,VIX/VIX3M 0.97 \u672a\u5012\u6302",
+    "state_reason_en": "position at percentile 12, vol 42% is 7% off the 11/23 peak of 45%, VIX/VIX3M 0.97 not inverted"
   }
 ]

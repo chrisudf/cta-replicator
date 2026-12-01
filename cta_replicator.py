@@ -9,6 +9,8 @@ Outputs per ticker:
   - flip level (price) for each momentum signal, distance from spot
   - composite ladder: what position becomes as each flip level breaks
   - 5-day tape scenarios (flat / +-2.5% / -5% / -7.5%): projected position change
+  - CTA state (selling / loaded / exhausted / neutral / unknown) from the above
+    plus the VIX/VIX3M term structure — see classify_state
 Writes reports/YYYY-MM-DD.md and reports/latest.json. No look-ahead: position on
 day t uses only closes up to t; backtest return day t = position[t-1] * ret[t].
 """
@@ -47,6 +49,29 @@ MC_SEED = 20260803                  # fixed: same input must give the same repor
 BIG_FLOW = 0.25                     # |Δposition| that counts as a large flow
 ALERT_P = 0.20                      # min trigger probability to surface a level
 ALERT_IMPACT = 0.10                 # min |position impact| to surface a level
+
+# Three CTA states — same definitions and lines as ibkr-portfolio's
+# parser/cta_state.py, so both reports read the market the same way:
+#   selling   (red)   VIX/VIX3M >= VIX_INVERTED and >= 1 of the 1/3/6m signals short
+#   loaded    (amber) percentile >= LOADED_PCTL and the nearest 1/3/6m flip level
+#                     below spot is < LOADED_FLIP_PCT away (VIX < CHEAP_HEDGE_VIX:
+#                     hedges are cheap)
+#   exhausted (green) percentile <= EXHAUSTED_PCTL, EWMA vol >= VOL_DECLINE off its
+#                     VOL_PEAK_SESSIONS peak, and VIX/VIX3M < VIX_INVERTED
+# anything else is neutral; without VIX the two states that need it are unknown.
+VIX, VIX3M = "^VIX", "^VIX3M"
+LOADED_PCTL = 90.0                  # rule 1
+LOADED_FLIP_PCT = 3.0
+EXHAUSTED_PCTL = 20.0               # rule 2
+VOL_PEAK_SESSIONS = 63              # "recent peak" = highest EWMA vol in ~3 months
+VOL_DECLINE = 0.05                  # off that peak by >= 5% of it
+VIX_INVERTED = 1.0                  # VIX / VIX3M at or above this = inverted
+CHEAP_HEDGE_VIX = 15.0              # rule 3
+STATE_ZH = {"selling": "🔴 卖压中", "loaded": "🟡 满载", "exhausted": "🟢 卖完",
+            "neutral": "中性", "unknown": "⚪ 未知"}
+STATE_EN = {"selling": "🔴 selling", "loaded": "🟡 loaded",
+            "exhausted": "🟢 exhausted", "neutral": "neutral",
+            "unknown": "⚪ unknown"}
 
 MARKET_TZ = "America/New_York"      # data is US close-to-close
 MARKET_CLOSE_H = 16
@@ -99,8 +124,8 @@ def session_age(close: pd.Series) -> int:
     return max(0, len(pd.bdate_range(last, now_et)) - 1)
 
 
-def fetch_closes(ticker: str) -> pd.Series:
-    df = yf.download(ticker, period="max", interval="1d",
+def fetch_closes(ticker: str, period: str = "max") -> pd.Series:
+    df = yf.download(ticker, period=period, interval="1d",
                      auto_adjust=True, progress=False)
     if df is None or df.empty:
         raise RuntimeError(f"no data returned for {ticker}")
@@ -108,8 +133,100 @@ def fetch_closes(ticker: str) -> pd.Series:
     if isinstance(close, pd.DataFrame):  # yfinance MultiIndex columns
         close = close.iloc[:, 0]
     close = close.dropna()
+    if close.empty:
+        raise RuntimeError(f"no closes for {ticker}")
     close.name = ticker
     return drop_partial_bar(close)
+
+
+def vix_snapshot(vix: pd.Series, vix3m: pd.Series) -> dict:
+    """VIX and VIX3M on their latest COMMON close, and the ratio.
+
+    The two are read on the same day or not at all: a VIX from today against a
+    VIX3M from yesterday is not a term structure. Rounded as ibkr-portfolio's
+    cta_state.py rounds them, so a ratio on a boundary lands the same side.
+    """
+    common = vix.index.intersection(vix3m.index)
+    if common.empty:
+        raise RuntimeError("VIX and VIX3M have no close on the same day")
+    d = common.max()
+    v, v3 = float(vix.loc[d]), float(vix3m.loc[d])
+    return {"as_of": str(d.date()), "vix": round(v, 2), "vix3m": round(v3, 2),
+            "ratio": round(v / v3, 3)}
+
+
+def fetch_vix() -> dict | None:
+    """Latest settled VIX / VIX3M, or None (with a warning) if either is missing.
+
+    None is not "no stress": classify_state then reports the states that need
+    VIX as unknown instead of ruling them out.
+    """
+    try:
+        return vix_snapshot(fetch_closes(VIX, "3mo"), fetch_closes(VIX3M, "3mo"))
+    except Exception as exc:  # network, empty frame, schema change
+        print(f"[warn] VIX term structure unavailable: {exc}", file=sys.stderr)
+        return None
+
+
+def vol_peak(pos: pd.DataFrame) -> dict:
+    """Today's EWMA vol against its highest in the last VOL_PEAK_SESSIONS."""
+    recent = pos["vol"].iloc[-VOL_PEAK_SESSIONS:]
+    peak_at = recent.idxmax()
+    peak, vol = float(recent.loc[peak_at]), float(recent.iloc[-1])
+    return {"vol_peak_pct": peak * 100, "vol_peak_date": str(peak_at.date()),
+            "vol_off_peak": round(1.0 - vol / peak, 4) if peak else 0.0}
+
+
+def classify_state(r: dict, vix: dict | None) -> dict:
+    """{"state", "state_reason", "state_reason_en"} for one analyze() result.
+
+    A port of ibkr-portfolio parser/cta_state.py classify(): same order (selling
+    before loaded before exhausted), same lines, same rounding of the inputs
+    (percentile to 0.1, flip distance to 0.01%, vol off-peak to 0.01%).
+    """
+    pct = r["position_percentile_10y"]
+    pct = None if pct is None or pct != pct else round(pct, 1)
+    flips = r["flip_levels"]
+    dist = {n: round(fl["distance_pct"], 2) for n, fl in flips.items()}
+    shorts = [n for n in ("1m", "3m", "6m") if r["signals"][n] < 0]
+    below = [(n, d) for n, d in dist.items() if n != "12m" and d > 0]
+    nearest = min(below, key=lambda x: x[1]) if below else None
+    ratio = vix["ratio"] if vix else None
+    off = r["vol_off_peak"]
+
+    if ratio is not None and ratio >= VIX_INVERTED and shorts:
+        return {"state": "selling",
+                "state_reason": f"VIX/VIX3M {ratio:.2f} 倒挂,"
+                                f"{'、'.join(LOOKBACK_ZH[n] for n in shorts)}信号已翻空",
+                "state_reason_en": f"VIX/VIX3M {ratio:.2f} inverted; "
+                                   f"{'/'.join(shorts)} signal(s) already short"}
+    if pct is not None and pct >= LOADED_PCTL and nearest and nearest[1] < LOADED_FLIP_PCT:
+        n, d = nearest
+        cheap = vix is not None and vix["vix"] < CHEAP_HEDGE_VIX
+        return {"state": "loaded",
+                "state_reason": f"仓位第 {pct:.0f} 分位,离{LOOKBACK_ZH[n]}翻转位 "
+                                f"{flips[n]['level']:.2f} 只有 {d:.1f}%"
+                                + (f";VIX {vix['vix']:.1f},对冲便宜" if cheap else ""),
+                "state_reason_en": f"position at percentile {pct:.0f}, {d:.1f}% above "
+                                   f"the {n} flip level {flips[n]['level']:.2f}"
+                                   + (f"; VIX {vix['vix']:.1f}, hedges are cheap"
+                                      if cheap else "")}
+    if (pct is not None and pct <= EXHAUSTED_PCTL and off >= VOL_DECLINE
+            and ratio is not None and ratio < VIX_INVERTED):
+        md = r["vol_peak_date"][5:].replace("-", "/")
+        vol, peak = r["vol_annualized_pct"], r["vol_peak_pct"]
+        return {"state": "exhausted",
+                "state_reason": f"仓位第 {pct:.0f} 分位,波动率 {vol:.0f}% 比 {md} 的峰值 "
+                                f"{peak:.0f}% 回落 {off:.0%},VIX/VIX3M {ratio:.2f} 未倒挂",
+                "state_reason_en": f"position at percentile {pct:.0f}, vol {vol:.0f}% is "
+                                   f"{off:.0%} off the {md} peak of {peak:.0f}%, "
+                                   f"VIX/VIX3M {ratio:.2f} not inverted"}
+    undecided = ratio is None and (shorts or (pct is not None and pct <= EXHAUSTED_PCTL))
+    if undecided:
+        return {"state": "unknown",
+                "state_reason": "VIX 没取到,倒挂和回落判断不了",
+                "state_reason_en": "no VIX read: inversion and exhaustion undecided"}
+    return {"state": "neutral", "state_reason": "", "state_reason_en": ""}
 
 
 def ewma_vol(returns: pd.Series, lam: float = EWMA_LAMBDA) -> pd.Series:
@@ -294,11 +411,13 @@ def flow_forecast(close: pd.Series, pos: pd.DataFrame) -> dict:
     return out
 
 
-def analyze(ticker: str) -> dict:
+def analyze(ticker: str, vix: dict | None = None) -> dict:
+    """Everything the report prints for one ticker. `vix` is fetch_vix()'s
+    result, fetched once per run; None classifies the VIX states as unknown."""
     close = fetch_closes(ticker)
     pos = build_positions(close)
     last = pos.iloc[-1]
-    return {
+    r = {
         "ticker": ticker,
         "label": TICKERS[ticker],
         "as_of": str(close.index[-1].date()),
@@ -314,18 +433,40 @@ def analyze(ticker: str) -> dict:
         "scenarios": tape_scenarios(close),
         "forecast": flow_forecast(close, pos),
         "sessions_stale": session_age(close),
+        **vol_peak(pos),
+        "vix": vix,
     }
+    r.update(classify_state(r, vix))
+    return r
+
+
+def vix_line_en(vix: dict | None) -> str:
+    if not vix:
+        return ("VIX term structure: **not available** — selling / exhausted "
+                "cannot be decided (shown as unknown).")
+    side = "**inverted**" if vix["ratio"] >= VIX_INVERTED else "not inverted"
+    return (f"VIX term structure ({vix['as_of']}): VIX {vix['vix']:.2f} / "
+            f"VIX3M {vix['vix3m']:.2f} = **{vix['ratio']:.2f}**, {side}.")
+
+
+def vix_line_zh(vix: dict | None) -> str:
+    if not vix:
+        return "VIX 期限结构:**没取到**——「卖压中」「卖完」两种状态判断不了(记为未知)。"
+    side = "**倒挂**" if vix["ratio"] >= VIX_INVERTED else "未倒挂"
+    return (f"VIX 期限结构({vix['as_of']}):VIX {vix['vix']:.2f} / "
+            f"VIX3M {vix['vix3m']:.2f} = **{vix['ratio']:.2f}**,{side}。")
 
 
 def render_summary_en(results: list[dict]) -> list[str]:
     lines = ["## Trigger watch — next 3d / 1w", "",
-             "| ticker | 3d E[Δpos] | 1w E[Δpos] | P(big sell, 1w) | "
+             vix_line_en(results[0]["vix"]), "",
+             "| ticker | CTA state | 3d E[Δpos] | 1w E[Δpos] | P(big sell, 1w) | "
              "P(big buy, 1w) | 1w Δpos 5–95% |",
-             "|---|---|---|---|---|---|"]
+             "|---|---|---|---|---|---|---|"]
     for r in results:
         f3, f5 = r["forecast"]["3d"], r["forecast"]["1w"]
         lines.append(
-            f"| {r['ticker']} | {f3['expected_delta']:+.2f} | "
+            f"| {r['ticker']} | {STATE_EN[r['state']]} | {f3['expected_delta']:+.2f} | "
             f"{f5['expected_delta']:+.2f} | {f5['p_big_sell']:.0%} | "
             f"{f5['p_big_buy']:.0%} | {f5['delta_q05']:+.2f} ~ "
             f"{f5['delta_q95']:+.2f} |")
@@ -354,6 +495,13 @@ def render_summary_en(results: list[dict]) -> list[str]:
         f"\"Big\" = |Δposition| ≥ {BIG_FLOW}. Δposition is a **model position "
         "change (±1 = max), NOT a dollar amount** — flow magnitudes are not "
         "modeled.",
+        "",
+        f"CTA state: **selling** = VIX/VIX3M ≥ {VIX_INVERTED:g} and a 1/3/6m "
+        f"signal already short; **loaded** = percentile ≥ {LOADED_PCTL:g} and "
+        f"the nearest 1/3/6m flip level below spot < {LOADED_FLIP_PCT:g}% away; "
+        f"**exhausted** = percentile ≤ {EXHAUSTED_PCTL:g}, EWMA vol ≥ "
+        f"{VOL_DECLINE:.0%} off its {VOL_PEAK_SESSIONS}-session peak, VIX/VIX3M "
+        f"< {VIX_INVERTED:g}; otherwise neutral.",
         "",
     ]
     return lines
@@ -410,6 +558,8 @@ def render_md(results: list[dict]) -> str:
             + " / ".join("+" if r["signals"][n] > 0 else "−" for n in LOOKBACKS),
             f"- **Position: {r['position']:+.2f}** of max  |  10y percentile: "
             f"**{pct:.0f}**",
+            f"- **CTA state: {STATE_EN[r['state']]}**"
+            + (f" — {r['state_reason_en']}" if r["state_reason_en"] else ""),
             "",
             "| flip level | price | dist from spot | 5d drift range |",
             "|---|---|---|---|",
@@ -484,6 +634,8 @@ def interpret_zh(r: dict) -> list[str]:
     """把当天数字翻译成人话 + 自动核对 README 里的交易规则。"""
     out = []
     p, pct = r["position"], r["position_percentile_10y"]
+    out.append(f"**CTA 状态:{STATE_ZH[r['state']]}**"
+               + (f"——{r['state_reason']}。" if r["state_reason"] else "。"))
     out.append(f"当前仓位 {p:+.2f}({position_desc_zh(p)},{percentile_desc_zh(pct)}),"
                f"处于 10 年第 {pct:.0f} 分位。")
     shorts = [n for n in LOOKBACKS if r["signals"][n] < 0]
@@ -519,11 +671,24 @@ def interpret_zh(r: dict) -> list[str]:
         out.append("⚠️ 规则1触发:仓位>90分位且距3个月翻转位<3%——"
                    "不开新裸卖put,只做spread或减半。")
     if pct < 20:
+        off = r["vol_off_peak"]
+        md = r["vol_peak_date"][5:].replace("-", "/")
+        status = (f"已从 {md} 的峰值 {r['vol_peak_pct']:.0f}% 回落 {off:.0%}"
+                  if off >= VOL_DECLINE else
+                  f"离 {md} 的峰值 {r['vol_peak_pct']:.0f}% 只回落 {off:.0%},还不算回落")
         out.append("规则2观察:仓位已在低分位——若EWMA波动率从峰值回落,"
-                   "进入4–8周卖put/买LEAP窗口。")
+                   f"进入4–8周卖put/买LEAP窗口(当前波动率{status})。")
     if pct > 95:
-        out.append("规则3检查:仓位>95分位——若VIX<15,"
-                   "买60–90天指数put spread(VIX需人工确认)。")
+        vix = r["vix"]
+        if vix is None:
+            out.append("规则3检查:仓位>95分位——若VIX<15,"
+                       "买60–90天指数put spread(VIX没取到,需人工确认)。")
+        elif vix["vix"] < CHEAP_HEDGE_VIX:
+            out.append(f"⚠️ 规则3触发:仓位>95分位且VIX {vix['vix']:.2f}<15——"
+                       "买60–90天指数put spread。")
+        else:
+            out.append(f"规则3未触发:仓位>95分位,但VIX {vix['vix']:.2f}≥15,"
+                       "对冲不便宜。")
     return out
 
 
@@ -543,16 +708,16 @@ def alert_rows(results: list[dict], horizon: str) -> list[dict]:
 
 
 def render_summary_zh(results: list[dict]) -> list[str]:
-    lines = ["## 本周关注 — 触发预警", ""]
+    lines = ["## 本周关注 — 触发预警", "", vix_line_zh(results[0]["vix"]), ""]
     lines += [
-        "| 标的 | 3日 E[Δ仓位] | 1周 E[Δ仓位] | 1周大幅减仓概率 | 1周大幅加仓概率 |"
+        "| 标的 | CTA 状态 | 3日 E[Δ仓位] | 1周 E[Δ仓位] | 1周大幅减仓概率 | 1周大幅加仓概率 |"
         " 1周仓位区间(5–95%) |",
-        "|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|",
     ]
     for r in results:
         f3, f5 = r["forecast"]["3d"], r["forecast"]["1w"]
         lines.append(
-            f"| {r['ticker']} | {f3['expected_delta']:+.2f} | "
+            f"| {r['ticker']} | {STATE_ZH[r['state']]} | {f3['expected_delta']:+.2f} | "
             f"{f5['expected_delta']:+.2f} | {f5['p_big_sell']:.0%} | "
             f"{f5['p_big_buy']:.0%} | {f5['delta_q05']:+.2f} ~ "
             f"{f5['delta_q95']:+.2f} |")
@@ -579,6 +744,12 @@ def render_summary_zh(results: list[dict]) -> list[str]:
         f"收盘价,逐日精确判定穿越。「大幅」= |Δ仓位| ≥ {BIG_FLOW}。"
         "Δ仓位是**模型仓位变化(满格 ±1),不是美元规模**——"
         "本模型不估算流量金额。",
+        "",
+        f"CTA 状态:**卖压中** = VIX/VIX3M ≥ {VIX_INVERTED:g} 且 1/3/6 个月信号至少一个已翻空;"
+        f"**满载** = 分位 ≥ {LOADED_PCTL:g} 且离现价下方最近的 1/3/6 个月翻转位 "
+        f"< {LOADED_FLIP_PCT:g}%;**卖完** = 分位 ≤ {EXHAUSTED_PCTL:g}、EWMA 波动率比近 "
+        f"{VOL_PEAK_SESSIONS} 个交易日峰值回落 ≥ {VOL_DECLINE:.0%}、VIX/VIX3M < "
+        f"{VIX_INVERTED:g};其余为中性。",
         "",
     ]
     return lines
@@ -679,7 +850,8 @@ def main() -> None:
     args = ap.parse_args()
     force_utf8_io()
     REPORTS.mkdir(exist_ok=True)
-    results = [analyze(t) for t in TICKERS]
+    vix = fetch_vix()
+    results = [analyze(t, vix) for t in TICKERS]
     md = render_md_zh(results) if args.lang == "zh" else render_md(results)
     today = results[0]["as_of"]
     (REPORTS / f"{today}.md").write_text(md, encoding="utf-8")

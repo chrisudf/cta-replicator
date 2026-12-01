@@ -6,14 +6,16 @@ Run: .venv/bin/python test_model.py  (prints PASS/FAIL per check, exit 1 on any 
 
 from __future__ import annotations
 
+import os
 import sys
 
 import numpy as np
 import pandas as pd
 
 from cta_replicator import (HORIZONS, LOOKBACKS, SCENARIO_DAYS,
-                            build_positions, composite_ladder, flip_levels,
-                            flow_forecast, tape_scenarios)
+                            build_positions, classify_state, composite_ladder,
+                            flip_levels, flow_forecast, tape_scenarios,
+                            vix_snapshot, vol_peak)
 
 FAILURES = []
 
@@ -23,6 +25,10 @@ def check(name: str, cond: bool, detail: str = "") -> None:
     print(f"  [{status}] {name}" + (f" — {detail}" if detail and not cond else ""))
     if not cond:
         FAILURES.append(name)
+        # Standalone, every check runs and main() reports them all; under
+        # pytest a failed check must fail its test, not just print FAIL.
+        if "PYTEST_CURRENT_TEST" in os.environ:
+            raise AssertionError(f"{name}: {detail}")
 
 
 def mkseries(values, start="2015-01-01") -> pd.Series:
@@ -199,11 +205,132 @@ def test_percentile():
           f"got {got:.2f}")
 
 
+def state_input(pct=50.0, dist=None, off_peak=0.10) -> dict:
+    """A hand-built analyze() result with only what classify_state reads.
+
+    dist: % of spot above each flip level (negative = level above spot, which
+    means that signal is already short). Default: every level 10% below spot.
+    """
+    dist = {"1m": 10.0, "3m": 10.0, "6m": 10.0, "12m": 10.0, **(dist or {})}
+    return {
+        "position_percentile_10y": pct,
+        "signals": {n: 1.0 if d > 0 else -1.0 for n, d in dist.items()},
+        "flip_levels": {n: {"level": 100.0, "distance_pct": d}
+                        for n, d in dist.items()},
+        "vol_annualized_pct": 19.0, "vol_peak_pct": 20.0,
+        "vol_peak_date": "2026-11-20", "vol_off_peak": off_peak,
+    }
+
+
+def vix_at(ratio, level=20.0):
+    return {"as_of": "2026-11-30", "vix": level, "vix3m": level / ratio,
+            "ratio": ratio}
+
+
+def test_state_selling():
+    print("CTA state: selling needs inversion (ratio >= 1) AND a 1/3/6m short")
+    short_1m = state_input(dist={"1m": -1.0})
+    check("ratio exactly 1.0 + 1m short -> selling",
+          classify_state(short_1m, vix_at(1.0))["state"] == "selling")
+    check("ratio 0.999 + 1m short -> not selling",
+          classify_state(short_1m, vix_at(0.999))["state"] != "selling")
+    only_12m = state_input(dist={"12m": -1.0})
+    check("ratio 1.2 but only 12m short -> not selling",
+          classify_state(only_12m, vix_at(1.2))["state"] == "neutral")
+    # selling outranks exhausted even at a low percentile
+    low = state_input(pct=10.0, dist={"3m": -2.0})
+    check("selling checked before exhausted",
+          classify_state(low, vix_at(1.05))["state"] == "selling")
+
+
+def test_state_loaded():
+    print("CTA state: loaded at percentile >= 90 within 3% of a 1/3/6m flip")
+    near = {"3m": 2.9}
+    check("pct 90.0, 3m 2.9% away -> loaded",
+          classify_state(state_input(90.0, near), vix_at(0.9))["state"] == "loaded")
+    check("pct 89.9 -> neutral",
+          classify_state(state_input(89.9, near), vix_at(0.9))["state"] == "neutral")
+    check("pct 89.96 rounds to 90.0 -> loaded (same rounding as cta_state.py)",
+          classify_state(state_input(89.96, near), vix_at(0.9))["state"] == "loaded")
+    check("exactly 3.0% away -> not loaded",
+          classify_state(state_input(95.0, {"3m": 3.0}), vix_at(0.9))["state"]
+          == "neutral")
+    check("12m flip 1% away does not make it loaded",
+          classify_state(state_input(95.0, {"12m": 1.0}), vix_at(0.9))["state"]
+          == "neutral")
+    cheap = classify_state(state_input(95.0, near), vix_at(0.9, level=14.9))
+    check("VIX 14.9 -> reason says hedges are cheap",
+          "对冲便宜" in cheap["state_reason"] and "cheap" in cheap["state_reason_en"])
+    dear = classify_state(state_input(95.0, near), vix_at(0.9, level=15.0))
+    check("VIX 15.0 -> no cheap-hedge note", "对冲便宜" not in dear["state_reason"])
+    check("loaded needs no VIX",
+          classify_state(state_input(95.0, near), None)["state"] == "loaded")
+
+
+def test_state_exhausted():
+    print("CTA state: exhausted at percentile <= 20, vol 5% off peak, no inversion")
+    check("pct 20.0, off 5%, ratio 0.97 -> exhausted",
+          classify_state(state_input(20.0, off_peak=0.05), vix_at(0.97))["state"]
+          == "exhausted")
+    check("pct 20.1 -> neutral",
+          classify_state(state_input(20.1, off_peak=0.05), vix_at(0.97))["state"]
+          == "neutral")
+    check("vol off peak 4.99% -> neutral",
+          classify_state(state_input(15.0, off_peak=0.0499), vix_at(0.97))["state"]
+          == "neutral")
+    check("ratio exactly 1.0 (inverted) -> not exhausted",
+          classify_state(state_input(15.0), vix_at(1.0))["state"] == "neutral")
+
+
+def test_state_unknown_without_vix():
+    print("CTA state: a missing VIX is unknown, never read as calm")
+    check("no VIX, pct 15 -> unknown",
+          classify_state(state_input(15.0), None)["state"] == "unknown")
+    check("no VIX, 1m short -> unknown",
+          classify_state(state_input(dist={"1m": -1.0}), None)["state"] == "unknown")
+    check("no VIX, pct 50 and all long -> neutral (no VIX state was possible)",
+          classify_state(state_input(50.0), None)["state"] == "neutral")
+    check("NaN percentile, no shorts, no VIX -> neutral",
+          classify_state(state_input(float("nan")), None)["state"] == "neutral")
+
+
+def test_vix_snapshot_common_day():
+    print("VIX snapshot: VIX and VIX3M read on their latest common close")
+    days = pd.bdate_range("2026-11-24", periods=5)          # 24..28
+    vix = pd.Series([18.0, 19.0, 20.0, 21.0, 25.0], index=days)
+    vix3m = pd.Series([20.0, 20.0, 21.0, 22.0], index=days[:4])
+    snap = vix_snapshot(vix, vix3m)
+    check("uses the last day both have", snap["as_of"] == str(days[3].date()),
+          f"got {snap['as_of']}")
+    check("ratio rounded to 3", snap["ratio"] == round(21.0 / 22.0, 3))
+    try:
+        vix_snapshot(vix.iloc[:1], vix3m.iloc[1:])
+        raised = False
+    except RuntimeError:
+        raised = True
+    check("no common day raises", raised)
+
+
+def test_vol_peak():
+    print("vol peak: off-peak measured against the last 63 sessions only")
+    idx = pd.bdate_range("2026-01-01", periods=100)
+    vol = pd.Series(0.20, index=idx)
+    vol.iloc[10] = 0.80          # older than 63 sessions: ignored
+    vol.iloc[60] = 0.25
+    vp = vol_peak(pd.DataFrame({"vol": vol}))
+    check("peak is the in-window high", np.isclose(vp["vol_peak_pct"], 25.0),
+          f"got {vp['vol_peak_pct']}")
+    check("off peak = 1 - 0.20/0.25", vp["vol_off_peak"] == 0.2)
+    check("peak date", vp["vol_peak_date"] == str(idx[60].date()))
+
+
 def main() -> int:
     for fn in [test_flip_threshold_indexing, test_no_lookahead, test_ladder,
                test_scenarios, test_drift_window, test_forecast,
                test_forecast_far_barrier, test_partial_bar_guard,
-               test_percentile]:
+               test_percentile, test_state_selling, test_state_loaded,
+               test_state_exhausted, test_state_unknown_without_vix,
+               test_vix_snapshot_common_day, test_vol_peak]:
         fn()
         print()
     if FAILURES:
