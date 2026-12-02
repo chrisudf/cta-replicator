@@ -63,28 +63,33 @@ ALERT_IMPACT = 0.10                 # min |position impact| to surface a level
 # The percentile ranks the unclipped EXPOSURE (composite x leverage): the clipped
 # position sits at +1 on ~28% (QQQ) / ~50% (SPY) of days, so its mid-rank tops out
 # near 86 / 75 and loaded could never fire.
-#   exhausted (green) position <= EXHAUSTED_POS (<= half a unit left before max
-#                     short), EWMA vol >= VOL_DECLINE off its VOL_PEAK_SESSIONS
-#                     peak, and VIX/VIX3M < VIX_INVERTED. Was "percentile <= 20"
-#                     until 2026-12-02: the model is long ~77% of days, so a FLAT
-#                     position ranked that low with a whole unit left to sell, and
-#                     22% of those days turned to selling within 10 sessions. With
-#                     the position line the model fell another 0.25 within 10
-#                     sessions on 0% of days (2016-2026) -- but price still fell
-#                     >= 5% within 20 sessions on 28-29%: CTA flow, not price.
+#   exhausted (green) net short (position <= EXHAUSTED_POS), EWMA vol >=
+#                     VOL_DECLINE off its VOL_PEAK_SESSIONS peak, and VIX/VIX3M <
+#                     VIX_INVERTED. It answers ONLY "will CTA keep selling hard?",
+#                     it is NOT an entry signal. 2016-2026: the model sold another
+#                     0.5 within 10 sessions after almost none of these days (QQQ
+#                     0/209, SPY 1/155), another 0.25 after 21% / 18% (mostly
+#                     2022); but price fell >= 5% within 20 sessions after 44% /
+#                     31%, more often than average (24% / 15%). 2026-11: QQQ fired
+#                     11/4 and fell 6.5% next day, fired 11/12-13 and fell 5.7% on
+#                     11/20 with the model at -0.17..-0.24 -- not CTA selling.
+#                     -0.5 instead fires ~5 days/yr (0 in 2026) with no better
+#                     price record. Was "percentile <= 20" until 2026-12-02: the
+#                     model is long ~77% of days, so a FLAT position ranked that
+#                     low and 22% of those days turned to selling in 10 sessions.
 # anything else is neutral; without VIX the two states that need it are unknown.
 VIX, VIX3M = "^VIX", "^VIX3M"
 LOADED_PCTL = 90.0                  # rule 1
 LOADED_FLIP_PCT = 3.0
-EXHAUSTED_POS = -0.5                # position at or below = little left to sell
+EXHAUSTED_POS = -0.2                # position at or below = net short
 VOL_PEAK_SESSIONS = 63              # "recent peak" = highest EWMA vol in ~3 months
 VOL_DECLINE = 0.05                  # off that peak by >= 5% of it
 VIX_INVERTED = 1.0                  # VIX / VIX3M at or above this = inverted
 CHEAP_HEDGE_VIX = 15.0              # rule 3
-STATE_ZH = {"selling": "🔴 市场恐慌中", "loaded": "ℹ️ 满仓(提示)", "exhausted": "🟢 CTA 没多少可卖了",
+STATE_ZH = {"selling": "🔴 市场恐慌中", "loaded": "ℹ️ 满仓(提示)", "exhausted": "🟢 CTA 短期不会再大卖",
             "neutral": "中性", "unknown": "⚪ 未知"}
 STATE_EN = {"selling": "🔴 market panic", "loaded": "ℹ️ loaded (note)",
-            "exhausted": "🟢 CTA nearly sold out", "neutral": "neutral",
+            "exhausted": "🟢 CTA done selling for now", "neutral": "neutral",
             "unknown": "⚪ unknown"}
 
 MARKET_TZ = "America/New_York"      # data is US close-to-close
@@ -234,10 +239,10 @@ def classify_state(r: dict, vix: dict | None) -> dict:
         md = r["vol_peak_date"][5:].replace("-", "/")
         vol, peak = r["vol_annualized_pct"], r["vol_peak_pct"]
         return {"state": "exhausted",
-                "state_reason": f"仓位 {pos:+.2f},离满空只剩 {pos + 1:.2f},"
+                "state_reason": f"仓位 {pos:+.2f}(已转空),"
                                 f"波动率 {vol:.0f}% 比 {md} 的峰值 "
                                 f"{peak:.0f}% 回落 {off:.0%},VIX/VIX3M {ratio:.2f} 未倒挂",
-                "state_reason_en": f"position {pos:+.2f}, {pos + 1:.2f} from max short, "
+                "state_reason_en": f"position {pos:+.2f} (net short), "
                                    f"vol {vol:.0f}% is "
                                    f"{off:.0%} off the {md} peak of {peak:.0f}%, "
                                    f"VIX/VIX3M {ratio:.2f} not inverted"}
@@ -473,7 +478,7 @@ def vix_line_en(vix: dict | None) -> str:
 
 def vix_line_zh(vix: dict | None) -> str:
     if not vix:
-        return "VIX 期限结构:**没取到**——「市场恐慌中」「CTA 没多少可卖了」两种状态判断不了(记为未知)。"
+        return "VIX 期限结构:**没取到**——「市场恐慌中」「CTA 短期不会再大卖」两种状态判断不了(记为未知)。"
     side = "**倒挂**" if vix["ratio"] >= VIX_INVERTED else "未倒挂"
     return (f"VIX 期限结构({vix['as_of']}):VIX {vix['vix']:.2f} / "
             f"VIX3M {vix['vix3m']:.2f} = **{vix['ratio']:.2f}**,{side}。")
@@ -522,9 +527,10 @@ def render_summary_en(results: list[dict]) -> list[str]:
         f"signal already short — panic, not necessarily CTA selling; **loaded** (a note, not a warning) = exposure "
         f"percentile ≥ {LOADED_PCTL:g} and "
         f"the nearest 1/3/6m flip level below spot < {LOADED_FLIP_PCT:g}% away; "
-        f"**CTA nearly sold out** (`exhausted`) = position ≤ {EXHAUSTED_POS:g}, EWMA vol ≥ "
+        f"**CTA done selling for now** (`exhausted`) = position ≤ {EXHAUSTED_POS:g}, EWMA vol ≥ "
         f"{VOL_DECLINE:.0%} off its {VOL_PEAK_SESSIONS}-session peak, VIX/VIX3M "
-        f"< {VIX_INVERTED:g} — CTA has little left to sell, price can still fall; "
+        f"< {VIX_INVERTED:g} — CTA is unlikely to sell much more soon; NOT an entry signal, "
+        f"price often keeps falling on other selling (QQQ 2026-11-05 −6.5%); "
         f"otherwise neutral.",
         "",
     ]
@@ -773,9 +779,9 @@ def render_summary_zh(results: list[dict]) -> list[str]:
         f"CTA 状态:**市场恐慌中** = VIX/VIX3M ≥ {VIX_INVERTED:g} 且 1/3/6 个月信号至少一个已翻空"
         f"(测的是恐慌,不一定是 CTA 在卖);"
         f"**满仓(提示,不是报警)** = 敞口分位 ≥ {LOADED_PCTL:g} 且离现价下方最近的 1/3/6 个月翻转位 "
-        f"< {LOADED_FLIP_PCT:g}%;**CTA 没多少可卖了** = 仓位 ≤ {EXHAUSTED_POS:g}、EWMA 波动率比近 "
+        f"< {LOADED_FLIP_PCT:g}%;**CTA 短期不会再大卖** = 仓位 ≤ {EXHAUSTED_POS:g}、EWMA 波动率比近 "
         f"{VOL_PEAK_SESSIONS} 个交易日峰值回落 ≥ {VOL_DECLINE:.0%}、VIX/VIX3M < "
-        f"{VIX_INVERTED:g}(CTA 不卖了不等于价格不跌);其余为中性。",
+        f"{VIX_INVERTED:g}(只说明 CTA 短期不会再大量卖,不是买点:2026-11 两次触发后都又跌了 5% 以上);其余为中性。",
         "",
     ]
     return lines

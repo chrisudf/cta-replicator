@@ -286,12 +286,12 @@ def test_state_loaded():
 
 
 def test_state_exhausted():
-    print("CTA state: exhausted at position <= -0.5, vol 5% off peak, no inversion")
-    ex = classify_state(state_input(20.0, off_peak=0.05, pos=-0.5), vix_at(0.97))
-    check("position -0.50, off 5%, ratio 0.97 -> exhausted",
-          ex["state"] == "exhausted" and "离满空只剩 0.50" in ex["state_reason"])
-    check("position -0.4999 -> neutral",
-          classify_state(state_input(5.0, off_peak=0.05, pos=-0.4999), vix_at(0.97))["state"]
+    print("CTA state: exhausted at position <= -0.2, vol 5% off peak, no inversion")
+    ex = classify_state(state_input(20.0, off_peak=0.05, pos=-0.2), vix_at(0.97))
+    check("position -0.20, off 5%, ratio 0.97 -> exhausted",
+          ex["state"] == "exhausted" and "仓位 -0.20(已转空)" in ex["state_reason"])
+    check("position -0.1999 -> neutral",
+          classify_state(state_input(5.0, off_peak=0.05, pos=-0.1999), vix_at(0.97))["state"]
           == "neutral")
     check("flat position at a low percentile is not exhausted (SPY 2026-03-11)",
           classify_state(state_input(5.0, off_peak=0.10, pos=0.0), vix_at(0.97))["state"]
