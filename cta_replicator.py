@@ -5,7 +5,7 @@ Model: 4 time-series momentum signals (1/3/6/12 months) -> equal-weight composit
        -> volatility-targeted leverage -> position in [-1, +1] of max notional.
 
 Outputs per ticker:
-  - current position and its 10y percentile
+  - current position and the 10y percentile of its exposure (before the ±1 clip)
   - flip level (price) for each momentum signal, distance from spot
   - composite ladder: what position becomes as each flip level breaks
   - 5-day tape scenarios (flat / +-2.5% / -5% / -7.5%): projected position change
@@ -53,9 +53,14 @@ ALERT_IMPACT = 0.10                 # min |position impact| to surface a level
 # Three CTA states — same definitions and lines as ibkr-portfolio's
 # parser/cta_state.py, so both reports read the market the same way:
 #   selling   (red)   VIX/VIX3M >= VIX_INVERTED and >= 1 of the 1/3/6m signals short
-#   loaded    (amber) percentile >= LOADED_PCTL and the nearest 1/3/6m flip level
+#   loaded    (note)  percentile >= LOADED_PCTL and the nearest 1/3/6m flip level
 #                     below spot is < LOADED_FLIP_PCT away (VIX < CHEAP_HEDGE_VIX:
-#                     hedges are cheap)
+#                     hedges are cheap). A note, not a warning: over 2016-2026 the
+#                     20 sessions after a loaded day fell >= 5% LESS often than
+#                     average (QQQ 5% vs 24%, SPY 8% vs 15%).
+# The percentile ranks the unclipped EXPOSURE (composite x leverage): the clipped
+# position sits at +1 on ~28% (QQQ) / ~50% (SPY) of days, so its mid-rank tops out
+# near 86 / 75 and loaded could never fire.
 #   exhausted (green) percentile <= EXHAUSTED_PCTL, EWMA vol >= VOL_DECLINE off its
 #                     VOL_PEAK_SESSIONS peak, and VIX/VIX3M < VIX_INVERTED
 # anything else is neutral; without VIX the two states that need it are unknown.
@@ -67,9 +72,9 @@ VOL_PEAK_SESSIONS = 63              # "recent peak" = highest EWMA vol in ~3 mon
 VOL_DECLINE = 0.05                  # off that peak by >= 5% of it
 VIX_INVERTED = 1.0                  # VIX / VIX3M at or above this = inverted
 CHEAP_HEDGE_VIX = 15.0              # rule 3
-STATE_ZH = {"selling": "🔴 卖压中", "loaded": "🟡 满载", "exhausted": "🟢 卖完",
+STATE_ZH = {"selling": "🔴 卖压中", "loaded": "ℹ️ 满仓(提示)", "exhausted": "🟢 卖完",
             "neutral": "中性", "unknown": "⚪ 未知"}
-STATE_EN = {"selling": "🔴 selling", "loaded": "🟡 loaded",
+STATE_EN = {"selling": "🔴 selling", "loaded": "ℹ️ loaded (note)",
             "exhausted": "🟢 exhausted", "neutral": "neutral",
             "unknown": "⚪ unknown"}
 
@@ -184,7 +189,7 @@ def classify_state(r: dict, vix: dict | None) -> dict:
     before loaded before exhausted), same lines, same rounding of the inputs
     (percentile to 0.1, flip distance to 0.01%, vol off-peak to 0.01%).
     """
-    pct = r["position_percentile_10y"]
+    pct = r["exposure_percentile_10y"]
     pct = None if pct is None or pct != pct else round(pct, 1)
     flips = r["flip_levels"]
     dist = {n: round(fl["distance_pct"], 2) for n, fl in flips.items()}
@@ -204,21 +209,23 @@ def classify_state(r: dict, vix: dict | None) -> dict:
         n, d = nearest
         cheap = vix is not None and vix["vix"] < CHEAP_HEDGE_VIX
         return {"state": "loaded",
-                "state_reason": f"仓位第 {pct:.0f} 分位,离{LOOKBACK_ZH[n]}翻转位 "
+                "state_reason": f"敞口第 {pct:.0f} 分位,离{LOOKBACK_ZH[n]}翻转位 "
                                 f"{flips[n]['level']:.2f} 只有 {d:.1f}%"
-                                + (f";VIX {vix['vix']:.1f},对冲便宜" if cheap else ""),
-                "state_reason_en": f"position at percentile {pct:.0f}, {d:.1f}% above "
+                                + (f";VIX {vix['vix']:.1f},对冲便宜" if cheap else "")
+                                + ";历史上之后 20 天跌 ≥5% 的概率低于平时,只作提示",
+                "state_reason_en": f"exposure at percentile {pct:.0f}, {d:.1f}% above "
                                    f"the {n} flip level {flips[n]['level']:.2f}"
                                    + (f"; VIX {vix['vix']:.1f}, hedges are cheap"
-                                      if cheap else "")}
+                                      if cheap else "")
+                                   + "; historically a calmer-than-average stretch, a note only"}
     if (pct is not None and pct <= EXHAUSTED_PCTL and off >= VOL_DECLINE
             and ratio is not None and ratio < VIX_INVERTED):
         md = r["vol_peak_date"][5:].replace("-", "/")
         vol, peak = r["vol_annualized_pct"], r["vol_peak_pct"]
         return {"state": "exhausted",
-                "state_reason": f"仓位第 {pct:.0f} 分位,波动率 {vol:.0f}% 比 {md} 的峰值 "
+                "state_reason": f"敞口第 {pct:.0f} 分位,波动率 {vol:.0f}% 比 {md} 的峰值 "
                                 f"{peak:.0f}% 回落 {off:.0%},VIX/VIX3M {ratio:.2f} 未倒挂",
-                "state_reason_en": f"position at percentile {pct:.0f}, vol {vol:.0f}% is "
+                "state_reason_en": f"exposure at percentile {pct:.0f}, vol {vol:.0f}% is "
                                    f"{off:.0%} off the {md} peak of {peak:.0f}%, "
                                    f"VIX/VIX3M {ratio:.2f} not inverted"}
     undecided = ratio is None and (shorts or (pct is not None and pct <= EXHAUSTED_PCTL))
@@ -247,7 +254,8 @@ def build_positions(close: pd.Series) -> pd.DataFrame:
     rets = close.pct_change()
     out["vol"] = ewma_vol(rets)
     out["leverage"] = (TARGET_VOL / out["vol"]).clip(upper=MAX_LEV)
-    out["position"] = (out["composite"] * out["leverage"]).clip(-1.0, 1.0)
+    out["exposure"] = out["composite"] * out["leverage"]      # unclipped, up to ±MAX_LEV
+    out["position"] = out["exposure"].clip(-1.0, 1.0)
     out["close"] = close
     return out
 
@@ -257,8 +265,8 @@ def position_percentile(positions: pd.Series) -> float:
     if len(window) < 252:
         return float("nan")
     x = window.iloc[-1]
-    # mid-rank percentile: ties (e.g. long stretches clipped at +1) count half,
-    # so "pinned at max" reads as ~90+ rather than a trivial 100
+    # mid-rank percentile: ties count half. Pass the unclipped exposure: on the
+    # clipped position, +1 ties cover 28-50% of the window and cap the rank ~75-86.
     return float(((window < x).mean() + 0.5 * (window == x).mean()) * 100)
 
 
@@ -427,7 +435,8 @@ def analyze(ticker: str, vix: dict | None = None) -> dict:
         "vol_annualized_pct": float(last["vol"] * 100),
         "leverage": float(last["leverage"]),
         "position": float(last["position"]),
-        "position_percentile_10y": position_percentile(pos["position"]),
+        "exposure": float(last["exposure"]),
+        "exposure_percentile_10y": position_percentile(pos["exposure"]),
         "flip_levels": flip_levels(close),
         "ladder": composite_ladder(close, pos),
         "scenarios": tape_scenarios(close),
@@ -497,7 +506,8 @@ def render_summary_en(results: list[dict]) -> list[str]:
         "modeled.",
         "",
         f"CTA state: **selling** = VIX/VIX3M ≥ {VIX_INVERTED:g} and a 1/3/6m "
-        f"signal already short; **loaded** = percentile ≥ {LOADED_PCTL:g} and "
+        f"signal already short; **loaded** (a note, not a warning) = exposure "
+        f"percentile ≥ {LOADED_PCTL:g} and "
         f"the nearest 1/3/6m flip level below spot < {LOADED_FLIP_PCT:g}% away; "
         f"**exhausted** = percentile ≤ {EXHAUSTED_PCTL:g}, EWMA vol ≥ "
         f"{VOL_DECLINE:.0%} off its {VOL_PEAK_SESSIONS}-session peak, VIX/VIX3M "
@@ -528,7 +538,8 @@ LEGEND_EN = [
     "max long — **not 0.63%, not a dollar amount**.",
     "> - **dist / drift %**: percent of the current price. `0.2%` is ~1.5 points "
     "on 747. Flip levels are ±1.5% **zones** (rule of thumb, not computed).",
-    "> - **percentile**: rank of today's position within the last 2520 sessions "
+    "> - **percentile**: rank of today's exposure (signal × leverage, before the "
+    "±1 clip) within the last 2520 sessions "
     "— how much room is left to add or cut. The model is structurally long "
     "(~77% of days positive), so **a positive position at a low percentile is "
     "normal**.",
@@ -547,7 +558,7 @@ def render_md(results: list[dict]) -> str:
     lines += LEGEND_EN
     lines += render_summary_en(results)
     for r in results:
-        pct = r["position_percentile_10y"]
+        pct = r["exposure_percentile_10y"]
         lines += [
             f"## {r['ticker']} — {r['label']}",
             "",
@@ -556,7 +567,7 @@ def render_md(results: list[dict]) -> str:
             f"{r['leverage']:.2f}x (cap {MAX_LEV}x)",
             f"- Signals (1m/3m/6m/12m): "
             + " / ".join("+" if r["signals"][n] > 0 else "−" for n in LOOKBACKS),
-            f"- **Position: {r['position']:+.2f}** of max  |  10y percentile: "
+            f"- **Position: {r['position']:+.2f}** of max  |  exposure {r['exposure']:+.2f}, 10y percentile: "
             f"**{pct:.0f}**",
             f"- **CTA state: {STATE_EN[r['state']]}**"
             + (f" — {r['state_reason_en']}" if r["state_reason_en"] else ""),
@@ -633,11 +644,11 @@ def percentile_desc_zh(pct: float) -> str:
 def interpret_zh(r: dict) -> list[str]:
     """把当天数字翻译成人话 + 自动核对 README 里的交易规则。"""
     out = []
-    p, pct = r["position"], r["position_percentile_10y"]
+    p, pct = r["position"], r["exposure_percentile_10y"]
     out.append(f"**CTA 状态:{STATE_ZH[r['state']]}**"
                + (f"——{r['state_reason']}。" if r["state_reason"] else "。"))
     out.append(f"当前仓位 {p:+.2f}({position_desc_zh(p)},{percentile_desc_zh(pct)}),"
-               f"处于 10 年第 {pct:.0f} 分位。")
+               f"敞口 {r['exposure']:+.2f} 处于 10 年第 {pct:.0f} 分位。")
     shorts = [n for n in LOOKBACKS if r["signals"][n] < 0]
     if shorts:
         names = "、".join(LOOKBACK_ZH[n] for n in shorts)
@@ -746,7 +757,7 @@ def render_summary_zh(results: list[dict]) -> list[str]:
         "本模型不估算流量金额。",
         "",
         f"CTA 状态:**卖压中** = VIX/VIX3M ≥ {VIX_INVERTED:g} 且 1/3/6 个月信号至少一个已翻空;"
-        f"**满载** = 分位 ≥ {LOADED_PCTL:g} 且离现价下方最近的 1/3/6 个月翻转位 "
+        f"**满仓(提示,不是报警)** = 敞口分位 ≥ {LOADED_PCTL:g} 且离现价下方最近的 1/3/6 个月翻转位 "
         f"< {LOADED_FLIP_PCT:g}%;**卖完** = 分位 ≤ {EXHAUSTED_PCTL:g}、EWMA 波动率比近 "
         f"{VOL_PEAK_SESSIONS} 个交易日峰值回落 ≥ {VOL_DECLINE:.0%}、VIX/VIX3M < "
         f"{VIX_INVERTED:g};其余为中性。",
@@ -776,7 +787,7 @@ LEGEND_ZH = [
     "**不是 0.63%,也不是美元金额**。",
     f"> - **距现价 / 漂移 %**:相对当前价格的涨跌幅。`0.2%` 在 747 上约 1.5 点。"
     f"翻转位按 ±1.5% 的**区域**用(经验值,非计算所得)。",
-    "> - **分位**:该仓位在近 10 年 2520 个交易日中的排名,衡量"
+    "> - **分位**:敞口(信号 × 杠杆,截到 ±1 之前)在近 10 年 2520 个交易日中的排名,衡量"
     "「还剩多少加减仓空间」。模型长期偏多(约 77% 的日子仓位为正),"
     "所以**正仓位配低分位很正常**。",
     "",
@@ -806,8 +817,8 @@ def render_md_zh(results: list[dict]) -> str:
             f"{r['leverage']:.2f}x(上限 {MAX_LEV}x)",
             f"- 信号(1/3/6/12月):"
             + " / ".join("+" if r["signals"][n] > 0 else "−" for n in LOOKBACKS),
-            f"- **仓位:{r['position']:+.2f}**(满格=±1)  |  10年分位:"
-            f"**{r['position_percentile_10y']:.0f}**",
+            f"- **仓位:{r['position']:+.2f}**(满格=±1)  |  敞口 {r['exposure']:+.2f},10年分位:"
+            f"**{r['exposure_percentile_10y']:.0f}**",
             "",
             "| 翻转位 | 价格 | 距现价 | 未来5日漂移区间 |",
             "|---|---|---|---|",

@@ -205,6 +205,23 @@ def test_percentile():
           f"got {got:.2f}")
 
 
+def test_exposure_unclipped():
+    print("exposure = composite x leverage before the clip; percentile ranks it")
+    from cta_replicator import build_positions, position_percentile
+    idx = pd.bdate_range("2015-01-01", periods=600)
+    up = pd.Series(100 * 1.001 ** np.arange(600), index=idx)
+    pos = build_positions(up)
+    check("steady uptrend: exposure at the 2x leverage cap",
+          np.isclose(pos["exposure"].iloc[-1], 2.0), f"{pos['exposure'].iloc[-1]:.3f}")
+    check("position is the exposure clipped to +1", pos["position"].iloc[-1] == 1.0)
+    # Half the window pinned at +1: the clipped rank tops out near 75, so loaded
+    # (>= 90) could never fire; the exposure's rank separates "just full" from "2x".
+    clipped = pd.Series([0.0] * 1260 + [1.0] * 1260)
+    raw = pd.Series([0.0] * 1260 + [1.0 + i / 1260 for i in range(1260)])
+    check("clipped rank stays below 90", position_percentile(clipped) < 90)
+    check("exposure rank reaches the top", position_percentile(raw) > 99)
+
+
 def state_input(pct=50.0, dist=None, off_peak=0.10) -> dict:
     """A hand-built analyze() result with only what classify_state reads.
 
@@ -213,7 +230,7 @@ def state_input(pct=50.0, dist=None, off_peak=0.10) -> dict:
     """
     dist = {"1m": 10.0, "3m": 10.0, "6m": 10.0, "12m": 10.0, **(dist or {})}
     return {
-        "position_percentile_10y": pct,
+        "exposure_percentile_10y": pct,
         "signals": {n: 1.0 if d > 0 else -1.0 for n, d in dist.items()},
         "flip_levels": {n: {"level": 100.0, "distance_pct": d}
                         for n, d in dist.items()},
@@ -328,7 +345,7 @@ def main() -> int:
     for fn in [test_flip_threshold_indexing, test_no_lookahead, test_ladder,
                test_scenarios, test_drift_window, test_forecast,
                test_forecast_far_barrier, test_partial_bar_guard,
-               test_percentile, test_state_selling, test_state_loaded,
+               test_percentile, test_exposure_unclipped, test_state_selling, test_state_loaded,
                test_state_exhausted, test_state_unknown_without_vix,
                test_vix_snapshot_common_day, test_vol_peak]:
         fn()
