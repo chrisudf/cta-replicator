@@ -106,10 +106,7 @@ def drop_partial_bar(close: pd.Series) -> pd.Series:
     is stamped with the last completed session.
     """
     now_et = pd.Timestamp.now(tz=MARKET_TZ)
-    settled = (now_et.hour > MARKET_CLOSE_H
-               or (now_et.hour == MARKET_CLOSE_H
-                   and now_et.minute >= SETTLE_BUFFER_MIN))
-    if close.index[-1].date() == now_et.date() and not settled:
+    if close.index[-1].date() == now_et.date() and not _settled(now_et):
         print(f"[warn] {close.name}: dropping in-progress bar for "
               f"{close.index[-1].date()} — US session still open "
               f"({now_et:%H:%M} ET)", file=sys.stderr)
@@ -117,11 +114,36 @@ def drop_partial_bar(close: pd.Series) -> pd.Series:
     return close
 
 
+def _settled(now_et: pd.Timestamp) -> bool:
+    """Whether today's closing print has settled (16:15 ET or later)."""
+    return (now_et.hour > MARKET_CLOSE_H
+            or (now_et.hour == MARKET_CLOSE_H
+                and now_et.minute >= SETTLE_BUFFER_MIN))
+
+
+def last_settled_session(now_et: pd.Timestamp) -> pd.Timestamp:
+    """The latest weekday whose close has settled as of `now_et` (naive date).
+
+    Before 16:15 ET — including pre-market — that is the previous weekday, not
+    today: today has no close yet, so a report on yesterday's close is current.
+    Weekends roll back to Friday. US holidays are not known here, so a run the
+    day after a holiday still reports one session stale — the report's warning
+    names holidays as a possible cause.
+    """
+    today = now_et.tz_localize(None).normalize()
+    weekday = today.dayofweek < 5
+    if weekday and _settled(now_et):
+        return today
+    days = pd.bdate_range(end=today, periods=2)
+    return days[-2] if weekday else days[-1]
+
+
 def session_age(close: pd.Series) -> int:
-    """US trading days between the last bar and now — 0 on a normal run."""
+    """Settled US sessions missing after the last bar — 0 on a normal run,
+    whether it runs after the close, overnight or pre-market."""
     last = pd.Timestamp(close.index[-1].date())
-    now_et = pd.Timestamp.now(tz=MARKET_TZ).tz_localize(None).normalize()
-    return max(0, len(pd.bdate_range(last, now_et)) - 1)
+    expected = last_settled_session(pd.Timestamp.now(tz=MARKET_TZ))
+    return max(0, len(pd.bdate_range(last, expected)) - 1)
 
 
 def fetch_closes(ticker: str, period: str = "max") -> pd.Series:

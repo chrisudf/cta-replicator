@@ -195,6 +195,34 @@ def test_partial_bar_guard():
     check("yesterday's bar kept during today's session", len(out) == len(older))
 
 
+def test_session_age():
+    print("staleness: only settled sessions count; pre-market is not stale")
+    from unittest import mock
+    import cta_replicator as c
+
+    def age(last_bar: str, now: str) -> int:
+        s = pd.Series([1.0, 2.0], index=pd.DatetimeIndex(["2026-11-20", last_bar]))
+        fake = pd.Timestamp(now, tz="America/New_York")
+        with mock.patch.object(pd.Timestamp, "now", staticmethod(lambda tz=None: fake)):
+            return c.session_age(s)
+
+    # 2026-11-27 Fri, 11-30 Mon, 12-01 Tue, 12-02 Wed
+    cases = [
+        ("2026-12-01", "2026-12-02 05:40", 0, "Tue close, Wed pre-market"),
+        ("2026-12-01", "2026-12-02 11:00", 0, "Tue close, Wed mid-session"),
+        ("2026-12-01", "2026-12-02 16:05", 0, "Tue close, Wed 16:05 (not settled)"),
+        ("2026-12-01", "2026-12-02 16:20", 1, "Tue close, Wed settled"),
+        ("2026-12-01", "2026-12-01 20:00", 0, "Tue close, Tue evening"),
+        ("2026-11-30", "2026-12-02 05:40", 1, "Mon close, Wed pre-market"),
+        ("2026-11-27", "2026-11-29 12:00", 0, "Fri close, Sunday"),
+        ("2026-11-27", "2026-11-30 08:00", 0, "Fri close, Mon pre-market"),
+        ("2026-11-27", "2026-11-30 17:00", 1, "Fri close, Mon settled"),
+    ]
+    for last_bar, now, want, label in cases:
+        got = age(last_bar, now)
+        check(f"{label} -> {want}", got == want, f"got {got}")
+
+
 def test_percentile():
     print("mid-rank percentile on a hand-checkable series")
     from cta_replicator import position_percentile
@@ -328,7 +356,7 @@ def main() -> int:
     for fn in [test_flip_threshold_indexing, test_no_lookahead, test_ladder,
                test_scenarios, test_drift_window, test_forecast,
                test_forecast_far_barrier, test_partial_bar_guard,
-               test_percentile, test_state_selling, test_state_loaded,
+               test_session_age, test_percentile, test_state_selling, test_state_loaded,
                test_state_exhausted, test_state_unknown_without_vix,
                test_vix_snapshot_common_day, test_vol_peak]:
         fn()
