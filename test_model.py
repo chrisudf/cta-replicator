@@ -222,7 +222,7 @@ def test_exposure_unclipped():
     check("exposure rank reaches the top", position_percentile(raw) > 99)
 
 
-def state_input(pct=50.0, dist=None, off_peak=0.10) -> dict:
+def state_input(pct=50.0, dist=None, off_peak=0.10, pos=0.5) -> dict:
     """A hand-built analyze() result with only what classify_state reads.
 
     dist: % of spot above each flip level (negative = level above spot, which
@@ -231,6 +231,7 @@ def state_input(pct=50.0, dist=None, off_peak=0.10) -> dict:
     dist = {"1m": 10.0, "3m": 10.0, "6m": 10.0, "12m": 10.0, **(dist or {})}
     return {
         "exposure_percentile_10y": pct,
+        "position": pos,
         "signals": {n: 1.0 if d > 0 else -1.0 for n, d in dist.items()},
         "flip_levels": {n: {"level": 100.0, "distance_pct": d}
                         for n, d in dist.items()},
@@ -255,7 +256,7 @@ def test_state_selling():
     check("ratio 1.2 but only 12m short -> not selling",
           classify_state(only_12m, vix_at(1.2))["state"] == "neutral")
     # selling outranks exhausted even at a low percentile
-    low = state_input(pct=10.0, dist={"3m": -2.0})
+    low = state_input(pct=10.0, dist={"3m": -2.0}, pos=-0.6)
     check("selling checked before exhausted",
           classify_state(low, vix_at(1.05))["state"] == "selling")
 
@@ -285,24 +286,27 @@ def test_state_loaded():
 
 
 def test_state_exhausted():
-    print("CTA state: exhausted at percentile <= 20, vol 5% off peak, no inversion")
-    check("pct 20.0, off 5%, ratio 0.97 -> exhausted",
-          classify_state(state_input(20.0, off_peak=0.05), vix_at(0.97))["state"]
-          == "exhausted")
-    check("pct 20.1 -> neutral",
-          classify_state(state_input(20.1, off_peak=0.05), vix_at(0.97))["state"]
+    print("CTA state: exhausted at position <= -0.5, vol 5% off peak, no inversion")
+    ex = classify_state(state_input(20.0, off_peak=0.05, pos=-0.5), vix_at(0.97))
+    check("position -0.50, off 5%, ratio 0.97 -> exhausted",
+          ex["state"] == "exhausted" and "离满空只剩 0.50" in ex["state_reason"])
+    check("position -0.4999 -> neutral",
+          classify_state(state_input(5.0, off_peak=0.05, pos=-0.4999), vix_at(0.97))["state"]
+          == "neutral")
+    check("flat position at a low percentile is not exhausted (SPY 2026-03-11)",
+          classify_state(state_input(5.0, off_peak=0.10, pos=0.0), vix_at(0.97))["state"]
           == "neutral")
     check("vol off peak 4.99% -> neutral",
-          classify_state(state_input(15.0, off_peak=0.0499), vix_at(0.97))["state"]
+          classify_state(state_input(15.0, off_peak=0.0499, pos=-0.6), vix_at(0.97))["state"]
           == "neutral")
     check("ratio exactly 1.0 (inverted) -> not exhausted",
-          classify_state(state_input(15.0), vix_at(1.0))["state"] == "neutral")
+          classify_state(state_input(15.0, pos=-0.6), vix_at(1.0))["state"] == "neutral")
 
 
 def test_state_unknown_without_vix():
     print("CTA state: a missing VIX is unknown, never read as calm")
-    check("no VIX, pct 15 -> unknown",
-          classify_state(state_input(15.0), None)["state"] == "unknown")
+    check("no VIX, position -0.6 -> unknown",
+          classify_state(state_input(15.0, pos=-0.6), None)["state"] == "unknown")
     check("no VIX, 1m short -> unknown",
           classify_state(state_input(dist={"1m": -1.0}), None)["state"] == "unknown")
     check("no VIX, pct 50 and all long -> neutral (no VIX state was possible)",

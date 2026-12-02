@@ -52,7 +52,9 @@ ALERT_IMPACT = 0.10                 # min |position impact| to surface a level
 
 # Three CTA states — same definitions and lines as ibkr-portfolio's
 # parser/cta_state.py, so both reports read the market the same way:
-#   selling   (red)   VIX/VIX3M >= VIX_INVERTED and >= 1 of the 1/3/6m signals short
+#   selling   (red)   VIX/VIX3M >= VIX_INVERTED and >= 1 of the 1/3/6m signals short.
+#                     Measures MARKET PANIC, not the model's own flow (QQQ
+#                     2026-11-17..27: "selling" while the model went -0.23 -> -0.24).
 #   loaded    (note)  percentile >= LOADED_PCTL and the nearest 1/3/6m flip level
 #                     below spot is < LOADED_FLIP_PCT away (VIX < CHEAP_HEDGE_VIX:
 #                     hedges are cheap). A note, not a warning: over 2016-2026 the
@@ -61,21 +63,28 @@ ALERT_IMPACT = 0.10                 # min |position impact| to surface a level
 # The percentile ranks the unclipped EXPOSURE (composite x leverage): the clipped
 # position sits at +1 on ~28% (QQQ) / ~50% (SPY) of days, so its mid-rank tops out
 # near 86 / 75 and loaded could never fire.
-#   exhausted (green) percentile <= EXHAUSTED_PCTL, EWMA vol >= VOL_DECLINE off its
-#                     VOL_PEAK_SESSIONS peak, and VIX/VIX3M < VIX_INVERTED
+#   exhausted (green) position <= EXHAUSTED_POS (<= half a unit left before max
+#                     short), EWMA vol >= VOL_DECLINE off its VOL_PEAK_SESSIONS
+#                     peak, and VIX/VIX3M < VIX_INVERTED. Was "percentile <= 20"
+#                     until 2026-12-02: the model is long ~77% of days, so a FLAT
+#                     position ranked that low with a whole unit left to sell, and
+#                     22% of those days turned to selling within 10 sessions. With
+#                     the position line the model fell another 0.25 within 10
+#                     sessions on 0% of days (2016-2026) -- but price still fell
+#                     >= 5% within 20 sessions on 28-29%: CTA flow, not price.
 # anything else is neutral; without VIX the two states that need it are unknown.
 VIX, VIX3M = "^VIX", "^VIX3M"
 LOADED_PCTL = 90.0                  # rule 1
 LOADED_FLIP_PCT = 3.0
-EXHAUSTED_PCTL = 20.0               # rule 2
+EXHAUSTED_POS = -0.5                # position at or below = little left to sell
 VOL_PEAK_SESSIONS = 63              # "recent peak" = highest EWMA vol in ~3 months
 VOL_DECLINE = 0.05                  # off that peak by >= 5% of it
 VIX_INVERTED = 1.0                  # VIX / VIX3M at or above this = inverted
 CHEAP_HEDGE_VIX = 15.0              # rule 3
-STATE_ZH = {"selling": "🔴 卖压中", "loaded": "ℹ️ 满仓(提示)", "exhausted": "🟢 卖完",
+STATE_ZH = {"selling": "🔴 市场恐慌中", "loaded": "ℹ️ 满仓(提示)", "exhausted": "🟢 CTA 没多少可卖了",
             "neutral": "中性", "unknown": "⚪ 未知"}
-STATE_EN = {"selling": "🔴 selling", "loaded": "ℹ️ loaded (note)",
-            "exhausted": "🟢 exhausted", "neutral": "neutral",
+STATE_EN = {"selling": "🔴 market panic", "loaded": "ℹ️ loaded (note)",
+            "exhausted": "🟢 CTA nearly sold out", "neutral": "neutral",
             "unknown": "⚪ unknown"}
 
 MARKET_TZ = "America/New_York"      # data is US close-to-close
@@ -201,7 +210,7 @@ def classify_state(r: dict, vix: dict | None) -> dict:
 
     if ratio is not None and ratio >= VIX_INVERTED and shorts:
         return {"state": "selling",
-                "state_reason": f"VIX/VIX3M {ratio:.2f} 倒挂,"
+                "state_reason": f"VIX/VIX3M {ratio:.2f} 倒挂且"
                                 f"{'、'.join(LOOKBACK_ZH[n] for n in shorts)}信号已翻空",
                 "state_reason_en": f"VIX/VIX3M {ratio:.2f} inverted; "
                                    f"{'/'.join(shorts)} signal(s) already short"}
@@ -218,17 +227,21 @@ def classify_state(r: dict, vix: dict | None) -> dict:
                                    + (f"; VIX {vix['vix']:.1f}, hedges are cheap"
                                       if cheap else "")
                                    + "; historically a calmer-than-average stretch, a note only"}
-    if (pct is not None and pct <= EXHAUSTED_PCTL and off >= VOL_DECLINE
+    pos = round(r["position"], 4)          # same rounding as cta_state.py
+    low = pos <= EXHAUSTED_POS
+    if (low and off >= VOL_DECLINE
             and ratio is not None and ratio < VIX_INVERTED):
         md = r["vol_peak_date"][5:].replace("-", "/")
         vol, peak = r["vol_annualized_pct"], r["vol_peak_pct"]
         return {"state": "exhausted",
-                "state_reason": f"敞口第 {pct:.0f} 分位,波动率 {vol:.0f}% 比 {md} 的峰值 "
+                "state_reason": f"仓位 {pos:+.2f},离满空只剩 {pos + 1:.2f},"
+                                f"波动率 {vol:.0f}% 比 {md} 的峰值 "
                                 f"{peak:.0f}% 回落 {off:.0%},VIX/VIX3M {ratio:.2f} 未倒挂",
-                "state_reason_en": f"exposure at percentile {pct:.0f}, vol {vol:.0f}% is "
+                "state_reason_en": f"position {pos:+.2f}, {pos + 1:.2f} from max short, "
+                                   f"vol {vol:.0f}% is "
                                    f"{off:.0%} off the {md} peak of {peak:.0f}%, "
                                    f"VIX/VIX3M {ratio:.2f} not inverted"}
-    undecided = ratio is None and (shorts or (pct is not None and pct <= EXHAUSTED_PCTL))
+    undecided = ratio is None and (shorts or low)
     if undecided:
         return {"state": "unknown",
                 "state_reason": "VIX 没取到,倒挂和回落判断不了",
@@ -460,7 +473,7 @@ def vix_line_en(vix: dict | None) -> str:
 
 def vix_line_zh(vix: dict | None) -> str:
     if not vix:
-        return "VIX 期限结构:**没取到**——「卖压中」「卖完」两种状态判断不了(记为未知)。"
+        return "VIX 期限结构:**没取到**——「市场恐慌中」「CTA 没多少可卖了」两种状态判断不了(记为未知)。"
     side = "**倒挂**" if vix["ratio"] >= VIX_INVERTED else "未倒挂"
     return (f"VIX 期限结构({vix['as_of']}):VIX {vix['vix']:.2f} / "
             f"VIX3M {vix['vix3m']:.2f} = **{vix['ratio']:.2f}**,{side}。")
@@ -505,13 +518,14 @@ def render_summary_en(results: list[dict]) -> list[str]:
         "change (±1 = max), NOT a dollar amount** — flow magnitudes are not "
         "modeled.",
         "",
-        f"CTA state: **selling** = VIX/VIX3M ≥ {VIX_INVERTED:g} and a 1/3/6m "
-        f"signal already short; **loaded** (a note, not a warning) = exposure "
+        f"CTA state: **market panic** (`selling`) = VIX/VIX3M ≥ {VIX_INVERTED:g} and a 1/3/6m "
+        f"signal already short — panic, not necessarily CTA selling; **loaded** (a note, not a warning) = exposure "
         f"percentile ≥ {LOADED_PCTL:g} and "
         f"the nearest 1/3/6m flip level below spot < {LOADED_FLIP_PCT:g}% away; "
-        f"**exhausted** = percentile ≤ {EXHAUSTED_PCTL:g}, EWMA vol ≥ "
+        f"**CTA nearly sold out** (`exhausted`) = position ≤ {EXHAUSTED_POS:g}, EWMA vol ≥ "
         f"{VOL_DECLINE:.0%} off its {VOL_PEAK_SESSIONS}-session peak, VIX/VIX3M "
-        f"< {VIX_INVERTED:g}; otherwise neutral.",
+        f"< {VIX_INVERTED:g} — CTA has little left to sell, price can still fall; "
+        f"otherwise neutral.",
         "",
     ]
     return lines
@@ -756,11 +770,12 @@ def render_summary_zh(results: list[dict]) -> list[str]:
         "Δ仓位是**模型仓位变化(满格 ±1),不是美元规模**——"
         "本模型不估算流量金额。",
         "",
-        f"CTA 状态:**卖压中** = VIX/VIX3M ≥ {VIX_INVERTED:g} 且 1/3/6 个月信号至少一个已翻空;"
+        f"CTA 状态:**市场恐慌中** = VIX/VIX3M ≥ {VIX_INVERTED:g} 且 1/3/6 个月信号至少一个已翻空"
+        f"(测的是恐慌,不一定是 CTA 在卖);"
         f"**满仓(提示,不是报警)** = 敞口分位 ≥ {LOADED_PCTL:g} 且离现价下方最近的 1/3/6 个月翻转位 "
-        f"< {LOADED_FLIP_PCT:g}%;**卖完** = 分位 ≤ {EXHAUSTED_PCTL:g}、EWMA 波动率比近 "
+        f"< {LOADED_FLIP_PCT:g}%;**CTA 没多少可卖了** = 仓位 ≤ {EXHAUSTED_POS:g}、EWMA 波动率比近 "
         f"{VOL_PEAK_SESSIONS} 个交易日峰值回落 ≥ {VOL_DECLINE:.0%}、VIX/VIX3M < "
-        f"{VIX_INVERTED:g};其余为中性。",
+        f"{VIX_INVERTED:g}(CTA 不卖了不等于价格不跌);其余为中性。",
         "",
     ]
     return lines
