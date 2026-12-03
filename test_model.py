@@ -345,13 +345,36 @@ def test_vol_peak():
     check("peak date", vp["vol_peak_date"] == str(idx[60].date()))
 
 
+def test_golden():
+    print("golden: testdata/cta_golden.json still matches this model (shared with "
+          "watchlist-scanner / ibkr-portfolio)")
+    import json
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
+    from make_cta_golden import model_at
+    g = json.loads((Path(__file__).resolve().parent / "testdata" / "cta_golden.json")
+                   .read_text(encoding="utf-8"))
+    close = pd.Series(g["closes"], index=pd.DatetimeIndex(g["dates"]))
+    bad = []
+    for want in g["checks"]:
+        got = model_at(close.iloc[:want["n"]], want["vix"])
+        same = got["state"] == want["state"] and all(
+            np.isclose(got[k], want[k], rtol=0, atol=1e-9)
+            for k in ("position", "exposure", "percentile", "vol", "vol_off_peak"))
+        if not same:
+            bad.append(want["date"])
+    check(f"{len(g['checks'])} check days match "
+          "(on purpose? run tools/make_cta_golden.py and copy the file to the other repos)",
+          not bad, f"differ on {bad[:5]}")
+
+
 def main() -> int:
     for fn in [test_flip_threshold_indexing, test_no_lookahead, test_ladder,
                test_scenarios, test_drift_window, test_forecast,
                test_forecast_far_barrier, test_partial_bar_guard,
                test_percentile, test_exposure_unclipped, test_state_selling, test_state_loaded,
                test_state_exhausted, test_state_unknown_without_vix,
-               test_vix_snapshot_common_day, test_vol_peak]:
+               test_vix_snapshot_common_day, test_vol_peak, test_golden]:
         fn()
         print()
     if FAILURES:

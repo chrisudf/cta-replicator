@@ -141,6 +141,16 @@ plist 按脚本实际所在路径生成,repo 移动后重跑即可。日志:`rep
 - **VIX 数据**:yfinance 的 `^VIX` 和 `^VIX3M`,取两者**同一天**的最近收盘,未收盘的 bar 同样丢弃。比值四舍五入到 3 位小数,分位到 0.1、翻转位距离到 0.01%、波动率回落到 0.01%,和 `cta_state.py` 的取整一致,边界上的值两边落在同一侧
 - **和规则的关系**:`loaded` ≈ 规则 1(规则 1 只看 3 个月翻转位,状态看 1/3/6 个月中最近的那个);`exhausted` ≈ 规则 2 的自动版;「对冲便宜」= 规则 3 的 VIX 条件。规则 1/2/3 原样保留在「自动解读」里
 
+## 三个仓库对同一份标准答案
+
+同一套模型还在 watchlist-scanner (`cta_state.py`) 和 ibkr-portfolio (`parser/cta_state.py`) 里各有一份。
+`testdata/cta_golden.json` 是本仓库算出的标准答案(合成价格 + 117 个检查日的仓位、敞口、分位、翻转位、状态),
+三个仓库放同一份文件,各自的测试逐项对照。有意改模型或阈值时:
+
+1. `python tools/make_cta_golden.py` 重新生成
+2. 把 `testdata/cta_golden.json` 原样复制到另外两个仓库(scanner: `testdata/`,ibkr-portfolio: `tests/fixtures/`)
+3. 它们的测试会失败,直到代码跟上 —— 这就是想要的效果
+
 ## 已知局限
 
 - 只复制股指腿。2022 年式的 CTA 利润(债券/商品空头)不在模型内,validate.py 里 2022 为负是预期行为
