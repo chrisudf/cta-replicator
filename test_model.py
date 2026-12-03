@@ -246,7 +246,24 @@ def test_percentile():
           f"got {got:.2f}")
 
 
-def state_input(pct=50.0, dist=None, off_peak=0.10) -> dict:
+def test_exposure_unclipped():
+    print("exposure = composite x leverage before the clip; percentile ranks it")
+    from cta_replicator import build_positions, position_percentile
+    idx = pd.bdate_range("2015-01-01", periods=600)
+    up = pd.Series(100 * 1.001 ** np.arange(600), index=idx)
+    pos = build_positions(up)
+    check("steady uptrend: exposure at the 2x leverage cap",
+          np.isclose(pos["exposure"].iloc[-1], 2.0), f"{pos['exposure'].iloc[-1]:.3f}")
+    check("position is the exposure clipped to +1", pos["position"].iloc[-1] == 1.0)
+    # Half the window pinned at +1: the clipped rank tops out near 75, so loaded
+    # (>= 90) could never fire; the exposure's rank separates "just full" from "2x".
+    clipped = pd.Series([0.0] * 1260 + [1.0] * 1260)
+    raw = pd.Series([0.0] * 1260 + [1.0 + i / 1260 for i in range(1260)])
+    check("clipped rank stays below 90", position_percentile(clipped) < 90)
+    check("exposure rank reaches the top", position_percentile(raw) > 99)
+
+
+def state_input(pct=50.0, dist=None, off_peak=0.10, pos=0.5) -> dict:
     """A hand-built analyze() result with only what classify_state reads.
 
     dist: % of spot above each flip level (negative = level above spot, which
@@ -254,7 +271,8 @@ def state_input(pct=50.0, dist=None, off_peak=0.10) -> dict:
     """
     dist = {"1m": 10.0, "3m": 10.0, "6m": 10.0, "12m": 10.0, **(dist or {})}
     return {
-        "position_percentile_10y": pct,
+        "exposure_percentile_10y": pct,
+        "position": pos,
         "signals": {n: 1.0 if d > 0 else -1.0 for n, d in dist.items()},
         "flip_levels": {n: {"level": 100.0, "distance_pct": d}
                         for n, d in dist.items()},
@@ -279,7 +297,7 @@ def test_state_selling():
     check("ratio 1.2 but only 12m short -> not selling",
           classify_state(only_12m, vix_at(1.2))["state"] == "neutral")
     # selling outranks exhausted even at a low percentile
-    low = state_input(pct=10.0, dist={"3m": -2.0})
+    low = state_input(pct=10.0, dist={"3m": -2.0}, pos=-0.6)
     check("selling checked before exhausted",
           classify_state(low, vix_at(1.05))["state"] == "selling")
 
@@ -309,24 +327,27 @@ def test_state_loaded():
 
 
 def test_state_exhausted():
-    print("CTA state: exhausted at percentile <= 20, vol 5% off peak, no inversion")
-    check("pct 20.0, off 5%, ratio 0.97 -> exhausted",
-          classify_state(state_input(20.0, off_peak=0.05), vix_at(0.97))["state"]
-          == "exhausted")
-    check("pct 20.1 -> neutral",
-          classify_state(state_input(20.1, off_peak=0.05), vix_at(0.97))["state"]
+    print("CTA state: exhausted at position <= -0.2, vol 5% off peak, no inversion")
+    ex = classify_state(state_input(20.0, off_peak=0.05, pos=-0.2), vix_at(0.97))
+    check("position -0.20, off 5%, ratio 0.97 -> exhausted",
+          ex["state"] == "exhausted" and "仓位 -0.20(已转空)" in ex["state_reason"])
+    check("position -0.1999 -> neutral",
+          classify_state(state_input(5.0, off_peak=0.05, pos=-0.1999), vix_at(0.97))["state"]
+          == "neutral")
+    check("flat position at a low percentile is not exhausted (SPY 2026-03-11)",
+          classify_state(state_input(5.0, off_peak=0.10, pos=0.0), vix_at(0.97))["state"]
           == "neutral")
     check("vol off peak 4.99% -> neutral",
-          classify_state(state_input(15.0, off_peak=0.0499), vix_at(0.97))["state"]
+          classify_state(state_input(15.0, off_peak=0.0499, pos=-0.6), vix_at(0.97))["state"]
           == "neutral")
     check("ratio exactly 1.0 (inverted) -> not exhausted",
-          classify_state(state_input(15.0), vix_at(1.0))["state"] == "neutral")
+          classify_state(state_input(15.0, pos=-0.6), vix_at(1.0))["state"] == "neutral")
 
 
 def test_state_unknown_without_vix():
     print("CTA state: a missing VIX is unknown, never read as calm")
-    check("no VIX, pct 15 -> unknown",
-          classify_state(state_input(15.0), None)["state"] == "unknown")
+    check("no VIX, position -0.6 -> unknown",
+          classify_state(state_input(15.0, pos=-0.6), None)["state"] == "unknown")
     check("no VIX, 1m short -> unknown",
           classify_state(state_input(dist={"1m": -1.0}), None)["state"] == "unknown")
     check("no VIX, pct 50 and all long -> neutral (no VIX state was possible)",
@@ -365,13 +386,42 @@ def test_vol_peak():
     check("peak date", vp["vol_peak_date"] == str(idx[60].date()))
 
 
+def test_golden():
+    print("golden: testdata/cta_golden.json still matches this model (shared with "
+          "watchlist-scanner / ibkr-portfolio)")
+    import json
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
+    from make_cta_golden import model_at
+    g = json.loads((Path(__file__).resolve().parent / "testdata" / "cta_golden.json")
+                   .read_text(encoding="utf-8"))
+    close = pd.Series(g["closes"], index=pd.DatetimeIndex(g["dates"]))
+    bad = []
+    for want in g["checks"]:
+        got = model_at(close.iloc[:want["n"]], want["vix"])
+        same = got["state"] == want["state"] and all(
+            np.isclose(got[k], want[k], rtol=0, atol=1e-9)
+            for k in ("position", "exposure", "percentile", "vol", "vol_off_peak"))
+        same = same and set(got["flips"]) == set(want["flips"]) and all(
+            got["flips"][n]["signal"] == f["signal"]
+            and np.isclose(got["flips"][n]["level"], f["level"], rtol=0, atol=1e-9)
+            and np.isclose(got["flips"][n]["distance_pct"], f["distance_pct"], rtol=0, atol=1e-9)
+            for n, f in want["flips"].items())
+        if not same:
+            bad.append(want["date"])
+    check(f"{len(g['checks'])} check days match "
+          "(on purpose? run tools/make_cta_golden.py and copy the file to the other repos)",
+          not bad, f"differ on {bad[:5]}")
+
+
 def main() -> int:
     for fn in [test_flip_threshold_indexing, test_no_lookahead, test_ladder,
                test_scenarios, test_drift_window, test_forecast,
                test_forecast_far_barrier, test_partial_bar_guard,
-               test_session_age, test_percentile, test_state_selling, test_state_loaded,
+               test_session_age, test_percentile, test_exposure_unclipped,
+               test_state_selling, test_state_loaded,
                test_state_exhausted, test_state_unknown_without_vix,
-               test_vix_snapshot_common_day, test_vol_peak]:
+               test_vix_snapshot_common_day, test_vol_peak, test_golden]:
         fn()
         print()
     if FAILURES:
