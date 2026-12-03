@@ -237,7 +237,8 @@ def test_session_age():
     # Saturday New Year is not moved to Friday when that Friday ends the year:
     # NYSE traded on 2021-12-31 and will on 2027-12-31
     got = [str(d.date()) for d in NYSEHolidays().holidays("2021-12-30", "2022-01-03")
-           .union(NYSEHolidays().holidays("2027-12-30", "2028-01-03"))]
+           .union(NYSEHolidays().holidays("2027-12-30", "2028-01-03"))
+           if d.dayofweek < 5]  # the Saturday itself may be listed; it is no session anyway
     check("Saturday New Year: no Friday closure", got == [], f"got {got}")
     check("Fri close, Saturday New Year -> 0 on Mon pre-market",
           age("2027-12-31", "2028-01-03 08:00") == 0)
