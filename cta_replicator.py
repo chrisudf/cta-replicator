@@ -455,6 +455,8 @@ def analyze(ticker: str, vix: dict | None = None) -> dict:
         "position": float(last["position"]),
         "exposure": float(last["exposure"]),
         "exposure_percentile_10y": position_percentile(pos["exposure"]),
+        # old key, old meaning (clipped position) — kept for latest.json readers
+        "position_percentile_10y": position_percentile(pos["position"]),
         "flip_levels": flip_levels(close),
         "ladder": composite_ladder(close, pos),
         "scenarios": tape_scenarios(close),
@@ -530,7 +532,7 @@ def render_summary_en(results: list[dict]) -> list[str]:
         f"**CTA done selling for now** (`exhausted`) = position ≤ {EXHAUSTED_POS:g}, EWMA vol ≥ "
         f"{VOL_DECLINE:.0%} off its {VOL_PEAK_SESSIONS}-session peak, VIX/VIX3M "
         f"< {VIX_INVERTED:g} — CTA is unlikely to sell much more soon; NOT an entry signal, "
-        f"price often keeps falling on other selling (QQQ 2026-11-05 −6.5%); "
+        f"price often keeps falling on other selling; "
         f"otherwise neutral.",
         "",
     ]
@@ -642,10 +644,10 @@ def position_desc_zh(p: float) -> str:
 
 
 def percentile_desc_zh(pct: float) -> str:
-    """分位的定性描述。
+    """敞口分位的定性描述。
 
-    和 position_desc_zh 是两个维度:后者说绝对方向和大小,这里说相对自己的
-    历史算高算低。模型长期偏多(近十年约 77% 的交易日仓位为正,中位数 +0.7~1.0),
+    和 position_desc_zh 是两个维度:后者说仓位的绝对方向和大小,这里说敞口
+    (截断前)相对自己的历史算高算低。模型长期偏多(近十年约 77% 的交易日仓位为正,中位数 +0.7~1.0),
     所以「仓位为正」和「分位高」完全不是一回事——+0.29 是净多头,却只排 28 分位。
     """
     if pct != pct:  # NaN: 历史不足一年
@@ -699,26 +701,28 @@ def interpret_zh(r: dict) -> list[str]:
             "——追多买盘是本周主要方向。")
     d3 = r["flip_levels"]["3m"]["distance_pct"]
     if pct > 90 and 0 <= d3 < 3:
-        out.append("⚠️ 规则1触发:仓位>90分位且距3个月翻转位<3%——"
-                   "不开新裸卖put,只做spread或减半。")
+        out.append("ℹ️ 规则1条件成立:敞口>90分位且距3个月翻转位<3%——"
+                   "按规则不开新裸卖put,只做spread或减半;但回测里同类的满仓日"
+                   "之后20天跌≥5%的概率低于平时,只作提示。")
     if pct < 20:
         off = r["vol_off_peak"]
         md = r["vol_peak_date"][5:].replace("-", "/")
         status = (f"已从 {md} 的峰值 {r['vol_peak_pct']:.0f}% 回落 {off:.0%}"
                   if off >= VOL_DECLINE else
                   f"离 {md} 的峰值 {r['vol_peak_pct']:.0f}% 只回落 {off:.0%},还不算回落")
-        out.append("规则2观察:仓位已在低分位——若EWMA波动率从峰值回落,"
-                   f"进入4–8周卖put/买LEAP窗口(当前波动率{status})。")
+        out.append("规则2观察:敞口已在低分位——规则写的是EWMA波动率从峰值回落后"
+                   f"进入4–8周卖put/买LEAP窗口(当前波动率{status});"
+                   "但回测不支持当买点:之后20天跌≥5%的概率比平时高。")
     if pct > 95:
         vix = r["vix"]
         if vix is None:
-            out.append("规则3检查:仓位>95分位——若VIX<15,"
+            out.append("规则3检查:敞口>95分位——若VIX<15,"
                        "买60–90天指数put spread(VIX没取到,需人工确认)。")
         elif vix["vix"] < CHEAP_HEDGE_VIX:
-            out.append(f"⚠️ 规则3触发:仓位>95分位且VIX {vix['vix']:.2f}<15——"
+            out.append(f"⚠️ 规则3触发:敞口>95分位且VIX {vix['vix']:.2f}<15——"
                        "买60–90天指数put spread。")
         else:
-            out.append(f"规则3未触发:仓位>95分位,但VIX {vix['vix']:.2f}≥15,"
+            out.append(f"规则3未触发:敞口>95分位,但VIX {vix['vix']:.2f}≥15,"
                        "对冲不便宜。")
     return out
 
@@ -781,7 +785,7 @@ def render_summary_zh(results: list[dict]) -> list[str]:
         f"**满仓(提示,不是报警)** = 敞口分位 ≥ {LOADED_PCTL:g} 且离现价下方最近的 1/3/6 个月翻转位 "
         f"< {LOADED_FLIP_PCT:g}%;**CTA 短期不会再大卖** = 仓位 ≤ {EXHAUSTED_POS:g}、EWMA 波动率比近 "
         f"{VOL_PEAK_SESSIONS} 个交易日峰值回落 ≥ {VOL_DECLINE:.0%}、VIX/VIX3M < "
-        f"{VIX_INVERTED:g}(只说明 CTA 短期不会再大量卖,不是买点:2026-11 两次触发后都又跌了 5% 以上);其余为中性。",
+        f"{VIX_INVERTED:g}(只说明 CTA 短期不会再大量卖,不是买点:价格可能被别的卖盘继续打低,见 README);其余为中性。",
         "",
     ]
     return lines
