@@ -195,6 +195,55 @@ def test_partial_bar_guard():
     check("yesterday's bar kept during today's session", len(out) == len(older))
 
 
+def test_session_age():
+    print("staleness: only settled sessions count; pre-market is not stale")
+    from unittest import mock
+    import cta_replicator as c
+
+    def age(last_bar: str, now: str) -> int:
+        s = pd.Series([1.0, 2.0], index=pd.DatetimeIndex(["2026-11-20", last_bar]))
+        fake = pd.Timestamp(now, tz="America/New_York")
+        with mock.patch.object(pd.Timestamp, "now", staticmethod(lambda tz=None: fake)):
+            return c.session_age(s)
+
+    # 2026-11-27 Fri, 11-30 Mon, 12-01 Tue, 12-02 Wed
+    cases = [
+        ("2026-12-01", "2026-12-02 05:40", 0, "Tue close, Wed pre-market"),
+        ("2026-12-01", "2026-12-02 11:00", 0, "Tue close, Wed mid-session"),
+        ("2026-12-01", "2026-12-02 16:05", 0, "Tue close, Wed 16:05 (not settled)"),
+        ("2026-12-01", "2026-12-02 16:20", 1, "Tue close, Wed settled"),
+        ("2026-12-01", "2026-12-01 20:00", 0, "Tue close, Tue evening"),
+        ("2026-11-30", "2026-12-02 05:40", 1, "Mon close, Wed pre-market"),
+        ("2026-11-27", "2026-11-29 12:00", 0, "Fri close, Sunday"),
+        ("2026-11-27", "2026-11-30 08:00", 0, "Fri close, Mon pre-market"),
+        ("2026-11-27", "2026-11-30 17:00", 1, "Fri close, Mon settled"),
+        # NYSE holidays: 11-26 Thanksgiving, 12-25 Christmas (Fri), 2027-01-01 (Fri)
+        ("2026-11-25", "2026-11-26 18:00", 0, "Wed close, Thanksgiving evening"),
+        ("2026-11-25", "2026-11-27 08:00", 0, "Wed close, Fri pre-market after Thanksgiving"),
+        ("2026-12-24", "2026-12-25 18:00", 0, "Thu close, Christmas evening"),
+        ("2026-12-24", "2026-12-28 08:00", 0, "Thu close, Mon pre-market after Christmas"),
+        ("2026-12-24", "2026-12-28 16:20", 1, "Thu close, Mon settled"),
+        ("2026-12-31", "2027-01-02 12:00", 0, "Thu close, Saturday after New Year"),
+        ("2026-04-02", "2026-04-03 18:00", 0, "Thu close, Good Friday evening"),
+    ]
+    for last_bar, now, want, label in cases:
+        got = age(last_bar, now)
+        check(f"{label} -> {want}", got == want, f"got {got}")
+    from cta_replicator import NYSEHolidays
+    got = [d.strftime("%m-%d") for d in NYSEHolidays().holidays("2027-01-01", "2027-12-31")]
+    want = ["01-01", "01-18", "02-15", "03-26", "05-31", "06-18", "07-05",
+            "09-06", "11-25", "12-24"]  # NYSE's published 2027 closures
+    check("NYSE 2027 holidays", got == want, f"got {got}")
+    # Saturday New Year is not moved to Friday when that Friday ends the year:
+    # NYSE traded on 2021-12-31 and will on 2027-12-31
+    got = [str(d.date()) for d in NYSEHolidays().holidays("2021-12-30", "2022-01-03")
+           .union(NYSEHolidays().holidays("2027-12-30", "2028-01-03"))
+           if d.dayofweek < 5]  # the Saturday itself may be listed; it is no session anyway
+    check("Saturday New Year: no Friday closure", got == [], f"got {got}")
+    check("Fri close, Saturday New Year -> 0 on Mon pre-market",
+          age("2027-12-31", "2028-01-03 08:00") == 0)
+
+
 def test_percentile():
     print("mid-rank percentile on a hand-checkable series")
     from cta_replicator import position_percentile
@@ -377,7 +426,8 @@ def main() -> int:
     for fn in [test_flip_threshold_indexing, test_no_lookahead, test_ladder,
                test_scenarios, test_drift_window, test_forecast,
                test_forecast_far_barrier, test_partial_bar_guard,
-               test_percentile, test_exposure_unclipped, test_state_selling, test_state_loaded,
+               test_session_age, test_percentile, test_exposure_unclipped,
+               test_state_selling, test_state_loaded,
                test_state_exhausted, test_state_unknown_without_vix,
                test_vix_snapshot_common_day, test_vol_peak, test_golden]:
         fn()

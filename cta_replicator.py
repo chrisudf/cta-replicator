@@ -26,6 +26,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import yfinance as yf
+from pandas.tseries.holiday import (AbstractHolidayCalendar, GoodFriday, Holiday,
+                                    USLaborDay, USMartinLutherKingJr, USMemorialDay,
+                                    USPresidentsDay, USThanksgivingDay, nearest_workday)
+from pandas.tseries.offsets import CustomBusinessDay
 
 TICKERS = {"SPY": "ES proxy (S&P 500)", "QQQ": "NQ proxy (Nasdaq 100)"}
 LOOKBACKS = {"1m": 21, "3m": 63, "6m": 126, "12m": 252}
@@ -96,6 +100,27 @@ MARKET_TZ = "America/New_York"      # data is US close-to-close
 MARKET_CLOSE_H = 16
 SETTLE_BUFFER_MIN = 15              # let the closing print settle before trusting it
 
+
+def _sunday_to_monday(d: pd.Timestamp) -> pd.Timestamp:
+    # NYSE moves a Sunday New Year to Monday but skips a Saturday one
+    return d + pd.Timedelta(days=1) if d.dayofweek == 6 else d
+
+
+class NYSEHolidays(AbstractHolidayCalendar):
+    """Full-day NYSE closures (rules since 2022). Ad-hoc closures are not known."""
+    rules = [
+        Holiday("New Year", month=1, day=1, observance=_sunday_to_monday),
+        USMartinLutherKingJr, USPresidentsDay, GoodFriday, USMemorialDay,
+        Holiday("Juneteenth", month=6, day=19, start_date="2022-01-01",
+                observance=nearest_workday),
+        Holiday("Independence Day", month=7, day=4, observance=nearest_workday),
+        USLaborDay, USThanksgivingDay,
+        Holiday("Christmas", month=12, day=25, observance=nearest_workday),
+    ]
+
+
+NYSE_DAY = CustomBusinessDay(calendar=NYSEHolidays())
+
 ROOT = Path(__file__).resolve().parent
 REPORTS = ROOT / "reports"
 
@@ -125,10 +150,7 @@ def drop_partial_bar(close: pd.Series) -> pd.Series:
     is stamped with the last completed session.
     """
     now_et = pd.Timestamp.now(tz=MARKET_TZ)
-    settled = (now_et.hour > MARKET_CLOSE_H
-               or (now_et.hour == MARKET_CLOSE_H
-                   and now_et.minute >= SETTLE_BUFFER_MIN))
-    if close.index[-1].date() == now_et.date() and not settled:
+    if close.index[-1].date() == now_et.date() and not _settled(now_et):
         print(f"[warn] {close.name}: dropping in-progress bar for "
               f"{close.index[-1].date()} — US session still open "
               f"({now_et:%H:%M} ET)", file=sys.stderr)
@@ -136,11 +158,32 @@ def drop_partial_bar(close: pd.Series) -> pd.Series:
     return close
 
 
+def _settled(now_et: pd.Timestamp) -> bool:
+    """Whether today's closing print has settled (16:15 ET or later)."""
+    return (now_et.hour > MARKET_CLOSE_H
+            or (now_et.hour == MARKET_CLOSE_H
+                and now_et.minute >= SETTLE_BUFFER_MIN))
+
+
+def last_settled_session(now_et: pd.Timestamp) -> pd.Timestamp:
+    """The latest NYSE session whose close has settled as of `now_et` (naive date).
+
+    Before 16:15 ET — including pre-market — that is the previous session, not
+    today: today has no close yet, so a report on yesterday's close is current.
+    Weekends and NYSE holidays roll back to the last session before them.
+    """
+    today = now_et.tz_localize(None).normalize()
+    days = pd.bdate_range(end=today, periods=2, freq=NYSE_DAY)
+    session_today = days[-1] == today
+    return days[-1] if not session_today or _settled(now_et) else days[-2]
+
+
 def session_age(close: pd.Series) -> int:
-    """US trading days between the last bar and now — 0 on a normal run."""
+    """Settled US sessions missing after the last bar — 0 on a normal run,
+    whether it runs after the close, overnight or pre-market."""
     last = pd.Timestamp(close.index[-1].date())
-    now_et = pd.Timestamp.now(tz=MARKET_TZ).tz_localize(None).normalize()
-    return max(0, len(pd.bdate_range(last, now_et)) - 1)
+    expected = last_settled_session(pd.Timestamp.now(tz=MARKET_TZ))
+    return max(0, len(pd.bdate_range(last, expected, freq=NYSE_DAY)) - 1)
 
 
 def fetch_closes(ticker: str, period: str = "max") -> pd.Series:
@@ -575,7 +618,7 @@ def render_md(results: list[dict]) -> str:
     stale = max(r["sessions_stale"] for r in results)
     if stale > 0:
         lines += [f"> ⚠️ **Data is {stale} US session(s) stale** — last close "
-                  f"{results[0]['as_of']}. US holiday, or the feed is behind.",
+                  f"{results[0]['as_of']}. The feed is behind, or an unscheduled closure.",
                   ""]
     lines += LEGEND_EN
     lines += render_summary_en(results)
@@ -824,7 +867,7 @@ def staleness_zh(results: list[dict]) -> list[str]:
     if stale <= 0:
         return []
     return [f"> ⚠️ **数据滞后 {stale} 个美股交易日**——最后收盘 "
-            f"{results[0]['as_of']},可能是美股假日,或数据源未更新。", ""]
+            f"{results[0]['as_of']},可能是数据源未更新,或日历外的临时休市。", ""]
 
 
 def render_md_zh(results: list[dict]) -> str:
