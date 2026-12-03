@@ -361,6 +361,11 @@ def test_golden():
         same = got["state"] == want["state"] and all(
             np.isclose(got[k], want[k], rtol=0, atol=1e-9)
             for k in ("position", "exposure", "percentile", "vol", "vol_off_peak"))
+        same = same and set(got["flips"]) == set(want["flips"]) and all(
+            got["flips"][n]["signal"] == f["signal"]
+            and np.isclose(got["flips"][n]["level"], f["level"], rtol=0, atol=1e-9)
+            and np.isclose(got["flips"][n]["distance_pct"], f["distance_pct"], rtol=0, atol=1e-9)
+            for n, f in want["flips"].items())
         if not same:
             bad.append(want["date"])
     check(f"{len(g['checks'])} check days match "
