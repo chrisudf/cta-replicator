@@ -217,10 +217,23 @@ def test_session_age():
         ("2026-11-27", "2026-11-29 12:00", 0, "Fri close, Sunday"),
         ("2026-11-27", "2026-11-30 08:00", 0, "Fri close, Mon pre-market"),
         ("2026-11-27", "2026-11-30 17:00", 1, "Fri close, Mon settled"),
+        # NYSE holidays: 11-26 Thanksgiving, 12-25 Christmas (Fri), 2027-01-01 (Fri)
+        ("2026-11-25", "2026-11-26 18:00", 0, "Wed close, Thanksgiving evening"),
+        ("2026-11-25", "2026-11-27 08:00", 0, "Wed close, Fri pre-market after Thanksgiving"),
+        ("2026-12-24", "2026-12-25 18:00", 0, "Thu close, Christmas evening"),
+        ("2026-12-24", "2026-12-28 08:00", 0, "Thu close, Mon pre-market after Christmas"),
+        ("2026-12-24", "2026-12-28 16:20", 1, "Thu close, Mon settled"),
+        ("2026-12-31", "2027-01-02 12:00", 0, "Thu close, Saturday after New Year"),
+        ("2026-04-02", "2026-04-03 18:00", 0, "Thu close, Good Friday evening"),
     ]
     for last_bar, now, want, label in cases:
         got = age(last_bar, now)
         check(f"{label} -> {want}", got == want, f"got {got}")
+    from cta_replicator import NYSEHolidays
+    got = [d.strftime("%m-%d") for d in NYSEHolidays().holidays("2027-01-01", "2027-12-31")]
+    want = ["01-01", "01-18", "02-15", "03-26", "05-31", "06-18", "07-05",
+            "09-06", "11-25", "12-24"]  # NYSE's published 2027 closures
+    check("NYSE 2027 holidays", got == want, f"got {got}")
 
 
 def test_percentile():
