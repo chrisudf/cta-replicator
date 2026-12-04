@@ -72,7 +72,7 @@ ALERT_IMPACT = 0.10                 # min |position impact| to surface a level
 #                     VIX_INVERTED. It answers ONLY "will CTA keep selling hard?",
 #                     it is NOT an entry signal. 2016-2026: the model sold another
 #                     0.5 within 10 sessions after almost none of these days (QQQ
-#                     0/209, SPY 1/155), another 0.25 after 21% / 18% (mostly
+#                     0/209, SPY 1/155), another 0.25 after 17% / 18% (mostly
 #                     2022); but price fell >= 5% within 20 sessions after 44% /
 #                     31%, more often than average (24% / 15%). 2026-11: QQQ fired
 #                     11/4 and fell 6.5% next day, fired 11/12-13 and fell 5.7% on
